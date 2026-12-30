@@ -1,7 +1,8 @@
 /// `gravelocke` opens the demo. `gravelocke some/folder` opens that game, or starts a new one there.
+/// An exported game is this same program with a folder called `game` next to its data. Then there's no editor.
 namespace gravelocke
 
-struct App { assets: Assets, edit: Editor, root: str, time: f32, convert: Vec<str>, is_converting: bool }
+struct App { assets: Assets, edit: Editor, root: str, time: f32, convert: Vec<str>, is_converting: bool, is_exported: bool }
 
 fn read_mouse() -> Mouse needs { Window } {
     Mouse {
@@ -257,7 +258,7 @@ fn App.play(mut p: App, prelude: str) -> bool needs { Gfx, Lua, System, Window, 
         if is_leaving { break }
         // Saved a script? The game carries on with the new one.
         since += dt
-        if since > 0.5 {
+        if since > 0.5 && !p.is_exported {
             since = 0.0
             for path in p.refresh() { if path.ends_with(".lua") { game.reload(path) } }
         }
@@ -267,20 +268,47 @@ fn App.play(mut p: App, prelude: str) -> bool needs { Gfx, Lua, System, Window, 
     is_open
 }
 
+/// Says why the program can't go on, in a box, as an app has nowhere else to say it.
+fn stop(why: str) needs { System, std.sys.Stdio } {
+    std.sys.Stdio.eprintln(why)
+    System.alert(std.bytes.of_str(why))
+}
+
+/// Runs a finished game. It never writes to its own folder, which may not be allowed.
+fn run_exported(folder: str, root: str, prelude: str) -> u8 needs { Gfx, Lua, System, Window, std.sys.Fs, std.sys.Stdio } {
+    let assets = Assets.open(folder)
+    let _ = assets.refresh()
+    Window.title(std.bytes.of_str((std.sys.Fs.read_text(std.path.join(folder, "name.txt")) ?? "Game").trim()))
+    match load_scene(assets, "scenes/main.scene") {
+        .Ok(s) => {
+            let p = App { assets: move assets, edit: Editor.new(s.clone(), "scenes/main.scene"), root: root.clone(), time: 0.0, convert: [], is_converting: false, is_exported: true }
+            let _ = p.play(prelude)
+            Window.close()
+            0
+        }
+        .Err(why) => {
+            stop(why)
+            1
+        }
+    }
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, Window, Gfx, System, Lua } {
         System.home()
         let root = given_text()
         let args = std.os.args()
-        let folder = if args.is_empty() { std.path.join(root, "demos/graveyard") } else { args[0].clone() }
+        let is_exported = std.sys.Fs.exists(std.path.join(root, "game")) ?? false
+        let folder = if is_exported { std.path.join(root, "game") } else if args.is_empty() { std.path.join(root, "demos/graveyard") } else { args[0].clone() }
         let prelude = std.sys.Fs.read_text(std.path.join(root, "data/gravelocke.lua")) ?? ""
         let is_hidden = std.sys.Env.var("GRAVELOCKE_HIDDEN") is .Some(_)
         if Window.open(std.bytes.of_str(std.path.join(root, "data/font.png")), if is_hidden { 1 } else { 0 }) == 0 {
-            std.sys.Stdio.eprintln("Could not open a window. Is the data folder next to gravelocke?")
+            stop("Could not open a window. Is the data folder next to gravelocke?")
             return 1
         }
+        if is_exported { return run_exported(folder, root, prelude) }
         for name in ["", "/models", "/textures", "/scripts", "/scenes"] { let _ = System.make_folder(std.bytes.of_str("$folder$name")) }
-        let p = App { assets: Assets.open(folder), edit: Editor.new(starter_scene(), "scenes/main.scene"), root: root, time: 0.0, convert: [], is_converting: false }
+        let p = App { assets: Assets.open(folder), edit: Editor.new(starter_scene(), "scenes/main.scene"), root: root, time: 0.0, convert: [], is_converting: false, is_exported: false }
         Window.title(std.bytes.of_str("Gravelocke - ${std.path.file_name(folder) ?? folder.clone()}"))
         let _ = p.refresh()
         for s in SHAPES { p.draw_thumb(s) }
@@ -289,7 +317,7 @@ pub fn main() -> u8 {
                 .Ok(s) => p.edit = Editor.new(s.clone(), "scenes/main.scene")
                 .Err(why) => {
                     // Stop here, so the broken file is never saved over.
-                    std.sys.Stdio.eprintln(why)
+                    stop(why)
                     return 1
                 }
             }

@@ -223,7 +223,13 @@ void win_key_name(uint32_t key) {
 
 void win_close(void) { SDL_Quit(); }
 
-// The folder that Gravelocke itself is in.
+void sys_alert(const uint8_t *s, size_t n) {
+    char words[1024];
+    take_text(words, sizeof words, s, n);
+    if (!win || !(SDL_GetWindowFlags(win) & SDL_WINDOW_HIDDEN)) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Gravelocke", words, NULL);
+}
+
+// The folder that Gravelocke itself is in, or an exported app's Resources folder.
 void sys_home(void) {
     const char *s = SDL_GetBasePath();
     give_text(s ? s : "./", s ? strlen(s) : 2);

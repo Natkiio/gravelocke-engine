@@ -43,6 +43,7 @@ pub fn Play.step(mut p: Play, a: Assets, dt: f32, dx: f32, dy: f32) needs { Lua,
     p.time += dt
     p.places = p.scene.places()
     let has_updated = false
+    Lua.frame()
     // Lua pauses at each question. "next" asks for its next job.
     while true {
         if Lua.run() == 0 {

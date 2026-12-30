@@ -6,10 +6,15 @@ The engine is written in Blood, and games are written in Lua.
     ./gravelocke                 opens the graveyard demo
     ./gravelocke ~/my-game       opens a game, or starts a new one in that folder
 
-It needs a Mac with [Blood](https://github.com/anomalyco/blood) 0.0.28, and `brew install sdl3 luajit`. Blender is only needed
-for bringing in its files.
+It needs an Apple silicon Mac with [Blood](https://github.com/anomalyco/blood) 0.0.28 and Apple's command line tools
+(`xcode-select --install`). Blender is only needed for bringing in its files.
 
-To build it: `~/.blood/bin/blood build gravelocke.main -o gravelocke`. To test it: `~/.blood/bin/blood test`.
+    tools/build_libs.sh                                                  once, takes about a minute
+    ~/.blood/bin/blood build gravelocke.main -o gravelocke               build it
+    tools/export.sh demos/graveyard "Graveyard"                          make a Mac app of a game
+
+Exported games go in the `export` folder. They work on macOS 14.4 and newer, and players need nothing else.
+To test it: `~/.blood/bin/blood test`.
 
 ![The editor](docs/pictures/editor.png)
 

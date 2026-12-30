@@ -3,18 +3,42 @@
 #include "native.h"
 #include <luajit-2.1/lauxlib.h>
 #include <luajit-2.1/lua.h>
+#include <luajit-2.1/luajit.h>
 #include <luajit-2.1/lualib.h>
 
 static lua_State *L, *run;
 static int answers;
+
+// Scripts get two seconds in each frame. After that something is stuck in a loop.
+static const uint64_t PATIENCE = 2000000000;
+static uint64_t give_up;
+
+static void check_time(lua_State *l, lua_Debug *where) {
+    uint64_t now = SDL_GetTicksNS();
+    if (now < give_up) return;
+    give_up = now + PATIENCE;
+    // Find the line in the game's script, not in our own Lua that it may have called.
+    for (int i = 0; lua_getstack(l, i, where); i++) {
+        lua_getinfo(l, "Sl", where);
+        if (where->currentline > 0 && strcmp(where->short_src, "gravelocke.lua")) break;
+    }
+    luaL_error(l, "%s:%d: this ran for 2 seconds without stopping. Is there a loop that never ends?", where->short_src, where->currentline);
+}
+
+void vm_frame(void) { give_up = SDL_GetTicksNS() + PATIENCE; }
 
 // Starts Lua afresh. Gives 0 if data/gravelocke.lua has a mistake in it, which is then the current text.
 int32_t vm_open(const uint8_t *code, size_t n) {
     if (L) lua_close(L);
     L = luaL_newstate();
     luaL_openlibs(L);
+    // LuaJIT's fast mode makes machine code as it runs. Apple doesn't let signed apps do that, and
+    // check_time can't stop it. Its normal mode is quick too.
+    luaJIT_setmode(L, 0, LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF);
+    lua_sethook(L, check_time, LUA_MASKCOUNT, 100000);
+    vm_frame();
     // Games shouldn't be able to touch files or run programs.
-    for (const char **s = (const char *[]){"io", "os", "package", "require", "dofile", "loadfile", "ffi", "debug", NULL}; *s; s++) {
+    for (const char **s = (const char *[]){"io", "os", "package", "require", "dofile", "loadfile", "ffi", "debug", "jit", NULL}; *s; s++) {
         lua_pushnil(L);
         lua_setglobal(L, *s);
     }

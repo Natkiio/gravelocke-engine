@@ -1,14 +1,22 @@
 Package {
     name: "gravelocke"
-    version: "0.1.0"
+    version: "0.0.1"
     entry: "gravelocke.main"
     ffi: Ffi {
         symbols: ["win_*", "gfx_*", "sys_*", "vm_*"]
         common: Link {
             c_sources: ["native/window.c", "native/gpu.c", "native/script.c"]
-            c_flags: ["-I/opt/homebrew/include", "-O2"]
-            ld_flags: ["-L/opt/homebrew/lib"]
+            include_dirs: ["vendor/include"]
+            c_flags: ["-O2"]
+            ld_flags: ["-Lvendor/lib"]
             libs: ["SDL3", "luajit"]
+        }
+        // What SDL needs from macOS. SDL and LuaJIT themselves are built in, by tools/build_libs.sh.
+        macos: Link {
+            frameworks: [
+                "CoreMedia", "CoreVideo", "Cocoa", "UniformTypeIdentifiers", "IOKit", "ForceFeedback", "Carbon", "CoreAudio", "AudioToolbox", "AVFoundation",
+                "Foundation", "GameController", "Metal", "QuartzCore", "CoreHaptics",
+            ]
         }
     }
 }

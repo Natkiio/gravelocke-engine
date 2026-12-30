@@ -25,6 +25,8 @@ extern service Gfx {
 extern service System {
     fn text_len() -> u64 = "sys_text_len"
     fn text_into(mut out: [u8]) = "sys_text_copy"
+    /// Shows a message in a box, and waits until it's closed.
+    fn alert(words: [u8]) = "sys_alert"
     fn home() = "sys_home"
     fn list(folder: [u8]) = "sys_list"
     fn make_folder(path: [u8]) -> i32 = "sys_make_folder"
@@ -35,6 +37,8 @@ extern service System {
 
 extern service Lua {
     fn open(code: [u8]) -> i32 = "vm_open"
+    /// Starts the clock that stops scripts which never end.
+    fn frame() = "vm_frame"
     fn run() -> i32 = "vm_run"
     fn number(i: i32) -> f64 = "vm_number"
     fn text(i: i32) = "vm_text"

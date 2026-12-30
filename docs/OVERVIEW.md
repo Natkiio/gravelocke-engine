@@ -43,11 +43,11 @@ The editor and the game share the same engine, so what you see when you press Pl
 | **Menus** | Words on the screen | Buttons, pictures, title, pause, settings |
 | **Saving** | | Save anywhere, quick save, autosave |
 | **Controls** | Keyboard and mouse | Controllers, named actions |
-| **Sharing** | | Export as a Mac app |
+| **Sharing** | Export as a Mac app, with a script | A button for it, an icon |
 
 ## The road to 0.01
 
-- [ ] 1. Prove we can export
+- [x] 1. Prove we can export
 - [ ] 2. Steady time and controls
 - [ ] 3. Collision, triggers and interacting
 - [ ] 4. Sound

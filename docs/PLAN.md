@@ -81,15 +81,14 @@ saves still load: nodes that are new or gone are skipped.
 
 Each step ends with something you can try in the graveyard. A step isn't done until its test passes and you've played it.
 
-### 1. Prove we can export
-The riskiest part, so it goes first. Today the program uses copies of SDL and LuaJIT that Homebrew installed, and those
-need macOS 27.
-- Build our own SDL and LuaJIT for older versions of macOS, and put them inside the app.
-- Start straight in the game, without the editor, when the app has a game inside it.
-- Find out whether LuaJIT runs in a signed app, or needs its slower mode.
-
-**Done when:** the graveyard, as an app, opens on a Mac that has none of our tools. We can probably test this in a virtual
-Mac (a second, clean macOS running in a window) with an older macOS. If that doesn't work out, we need to borrow a Mac.
+### 1. Prove we can export (done, 30 December 2026)
+`tools/export.sh` turns a game into a Mac app. The graveyard, as an app, ran on a clean virtual Mac with macOS 14.8 and none
+of our tools.
+- Games work on macOS 14.4 and newer. That's the oldest Blood can build for.
+- SDL and LuaJIT are inside the program, built by `tools/build_libs.sh`.
+- LuaJIT's fast mode gets an app killed under Apple's stricter signing, so we use its normal mode, everywhere. That also
+  lets us stop scripts that never end.
+- Not tried yet: a real older Mac, and Apple's paid signing.
 
 ### 2. Steady time and controls
 - Run the game 60 times a second, whatever the screen does, so jumps and doors behave the same on every Mac.
@@ -180,7 +179,7 @@ Made:
 - The editor comes first, and the real game is decided later.
 - Save anywhere, not only at save points.
 - An M1 MacBook Pro with 16 GB of memory is the Mac everything has to run well on.
+- Exported games support macOS 14.4 and newer.
 
 Still open:
-- **How old a macOS to support.** Decided in step 1, when we know what works.
 - **Apple's yearly fee.** Not needed until step 8.
