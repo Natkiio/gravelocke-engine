@@ -32,6 +32,7 @@ range 4.5
 
 [Particles] 1 Snow
 color 15000814
+script scripts/mood.lua
 amount 900.0
 area 20.0
 tall 8.0
@@ -63,10 +64,6 @@ model models/snow_patches.obj
 
 [Model] 2 Boundary wall
 model models/boundary_wall.obj
-solid 1.0
-
-[Model] 2 cube
-at 0.0 0.0 -13.242843
 solid 1.0
 
 [Node] 1 Church
