@@ -62,4 +62,18 @@ fragment float4 pixel_shader(Out in [[stage_in]], constant View &v [[buffer(0)]]
     }
     return float4(color, 1);
 }
+
+// The editor's panels are flat, so their corners are already places in the window.
+vertex Out panel_corner_shader(Corner in [[stage_in]], constant float4 &window_size [[buffer(0)]]) {
+    Out out = {};
+    out.place = float4(in.place.x / window_size.x * 2 - 1, 1 - in.place.y / window_size.y * 2, 0, 1);
+    out.spot = in.spot;
+    out.color = in.color;
+    return out;
+}
+
+// A letter is a piece of the font's picture. Plain boxes have a spot below 0, which means no picture.
+fragment float4 panel_pixel_shader(Out in [[stage_in]], texture2d<float> font [[texture(0)]], sampler reader [[sampler(0)]]) {
+    return float4(in.color, in.spot.x < 0 ? 1.0 : font.sample(reader, in.spot).a);
+}
 )";

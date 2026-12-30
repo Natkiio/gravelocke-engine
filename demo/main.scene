@@ -1,0 +1,70 @@
+gravelocke scene 1
+
+Node 0 Ruins
+  at 0.0 0.0 0.0
+  turn 0.0 0.0 0.0
+  size 1.0 1.0 1.0
+  color 255.0 255.0 255.0
+
+Model 1 Floor
+  at 0.0 0.0 0.0
+  turn 0.0 0.0 0.0
+  size 40.0 1.0 40.0
+  color 140.0 153.0 140.0
+  shape floor
+
+Light 1 Moon
+  at -5.0 9.0 6.0
+  turn 0.0 0.0 0.0
+  size 1.0 1.0 1.0
+  color 120.0 140.0 200.0
+  power 1.2
+  reach 30.0
+
+Node 1 Gate
+  at 0.0 0.0 -3.0
+  turn 0.0 20.0 0.0
+  size 1.0 1.0 1.0
+  color 255.0 255.0 255.0
+
+Model 2 Left pillar
+  at -2.0 0.0 0.0
+  turn 0.0 0.0 0.0
+  size 1.0 4.0 1.0
+  color 170.0 165.0 175.0
+  shape pillar
+
+Model 2 Right pillar
+  at 2.0 0.0 0.0
+  turn 0.0 0.0 0.0
+  size 1.0 4.0 1.0
+  color 170.0 165.0 175.0
+  shape pillar
+
+Model 2 Beam
+  at 0.0 4.0 0.0
+  turn 0.0 0.0 0.0
+  size 6.0 0.8 1.2
+  color 170.0 165.0 175.0
+  shape cube
+
+Model 2 Roof
+  at 0.0 4.8 0.0
+  turn 0.0 0.0 0.0
+  size 6.0 1.5 1.2
+  color 150.0 90.0 85.0
+  shape pyramid
+
+Light 2 Lantern
+  at 0.0 2.5 1.2
+  turn 0.0 0.0 0.0
+  size 1.0 1.0 1.0
+  color 255.0 170.0 80.0
+  power 2.0
+  reach 8.0
+
+Camera 1 Camera
+  at -3.0 1.7 5.0
+  turn 5.0 -25.0 0.0
+  size 1.0 1.0 1.0
+  color 255.0 255.0 255.0

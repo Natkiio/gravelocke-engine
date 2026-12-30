@@ -1,0 +1,487 @@
+/// The editor: the panels around the 3D view, and what you can do with them.
+namespace gravelocke
+
+const LEFT: f32 = 240.0
+const RIGHT: f32 = 280.0
+const TOP: f32 = 40.0
+const BOTTOM: f32 = 120.0
+const ROW: f32 = 23.0
+
+struct Editor {
+    ui: Ui
+    camera: Camera
+    look: Look
+    scene: Scene
+    mesh: Mesh
+    /// Which node is picked. 0 is the top one.
+    picked: u64
+    /// The project's folder, the scene's file in it, and the other files there.
+    folder: str
+    file: str
+    files: Vec<str>
+    /// The scene as text: how it was saved, how it is now, and how it was before each change.
+    saved: str
+    now: str
+    past: Vec<str>
+    future: Vec<str>
+    message: str
+    /// Asking what to do with unsaved changes.
+    is_closing: bool
+    is_closed: bool
+    scroll: u64
+    w: f32
+    h: f32
+}
+
+fn open_editor(folder: str) -> Editor needs { Window, std.sys.Fs } {
+    let e = Editor {
+        ui: new_ui(), camera: Camera { at: v3(3.0, 3.0, 8.0), turn: 18.0, tilt: -14.0 }
+        look: Look { fog: v3(0.384, 0.357, 0.416), fog_start: 6.0, fog_end: 34.0, is_ps1: true }
+        scene: starter_scene(), mesh: Mesh { corners: [], owners: [] }, picked: 0
+        folder: folder.clone(), file: "main.scene", files: files_in(folder), saved: "", now: "", past: [], future: []
+        message: "Hold the right mouse button (or Option and drag) to look around, with W A S D to fly."
+        is_closing: false, is_closed: false, scroll: 0, w: 1280.0, h: 720.0
+    }
+    e.now = e.scene.write()
+    e.mesh = e.scene.mesh()
+    if e.has_file("main.scene") && !e.open("main.scene") {
+        // Never save over a scene that we couldn't read.
+        e.file = e.fresh_file()
+    }
+    e
+}
+
+fn Editor.path(e: Editor, file: str) -> str { std.path.join(e.folder, file) }
+
+fn Editor.has_file(e: Editor, name: str) -> bool {
+    for f in e.files { if f == name { return true } }
+    false
+}
+
+/// A name for a scene that isn't taken yet.
+fn Editor.fresh_file(e: Editor) -> str {
+    let i: u64 = 2
+    while e.has_file("scene$i.scene") { i += 1 }
+    "scene$i.scene"
+}
+
+fn Editor.open(mut e: Editor, file: str) -> bool needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(e.path(file)) ?? ""
+    match (try read_scene(text)) {
+        .Ok(scene) => {
+            e.scene = move scene
+            e.file = file.clone()
+            e.now = e.scene.write()
+            e.saved = e.now.clone()
+            e.past.clear()
+            e.future.clear()
+            e.picked = 0
+            e.scroll = 0
+            e.mesh = e.scene.mesh()
+            e.message = "Opened $file"
+            true
+        }
+        .Err(bad) => {
+            e.message = "Couldn't open $file. There's a mistake on line ${bad.line}."
+            false
+        }
+    }
+}
+
+fn Editor.save(mut e: Editor) -> bool needs { Window, std.sys.Fs } {
+    match (try std.sys.Fs.write_atomic(e.path(e.file), std.bytes.of_str(e.now))) {
+        .Ok(_) => {
+            e.saved = e.now.clone()
+            e.message = "Saved ${e.file}"
+            e.files = files_in(e.folder)
+            true
+        }
+        .Err(_) => {
+            e.message = "Couldn't save ${e.file}"
+            false
+        }
+    }
+}
+
+/// Notices changes, so they show up and can be undone. A whole drag counts as one change.
+fn Editor.notice(mut e: Editor) {
+    let text = e.scene.write()
+    if text == e.now { return }
+    e.mesh = e.scene.mesh()
+    if e.ui.hot != "" && !e.ui.let_go { return }
+    e.past.push(e.now.clone())
+    if e.past.len() > 200 { let _ = try e.past.remove(0) }
+    e.future.clear()
+    e.now = text
+}
+
+fn Editor.undo(mut e: Editor, is_redo: bool) {
+    let step = if is_redo { try e.future.pop() } else { try e.past.pop() }
+    if step is .Ok(text) {
+        if is_redo { e.past.push(e.now.clone()) } else { e.future.push(e.now.clone()) }
+        if (try read_scene(text)) is .Ok(scene) { e.scene = move scene }
+        e.now = text
+        e.mesh = e.scene.mesh()
+        e.picked = std.num.min(e.picked, e.scene.nodes.len() - 1)
+        e.message = if is_redo { "Redone" } else { "Undone" }
+    }
+}
+
+fn Editor.add(mut e: Editor, kind: Kind) {
+    let n = new_node(kind)
+    // It goes in the nearest plain Node. Inside a stretched model, it would come out stretched too.
+    let holder = e.picked
+    while holder > 0 && e.scene.nodes[holder].kind != .Node { holder = e.parent(holder) }
+    if kind != .Node {
+        // Put it on the ground where you're looking, or in front of you if that's too far off.
+        let ahead = e.camera.ahead()
+        let ground = if ahead.y < -0.05 { -e.camera.at.y / ahead.y } else { 100.0 }
+        let spot = e.camera.at.add(ahead.times(if ground > 0.0 && ground < 20.0 { ground } else { 6.0 }))
+        if kind == .Light || kind == .Camera { spot.y += 2.0 }
+        let over = e.scene.places()[holder]
+        let own = over.back_along(spot.sub(over.at))
+        n.at = v3(half(own.x), half(own.y), half(own.z))
+    }
+    let part: Vec<Node> = []
+    part.push(move n)
+    e.picked = e.scene.insert(holder, move part)
+}
+
+/// Rounds to the nearest half. Adding 0 turns -0 into 0.
+fn half(n: f32) -> f32 { std.f32.round(n * 2.0) / 2.0 + 0.0 }
+
+fn Editor.copy_picked(mut e: Editor) {
+    if e.picked == 0 { return }
+    let part: Vec<Node> = []
+    for i in e.picked..e.scene.end(e.picked) { part.push(e.scene.nodes[i].clone()) }
+    // Move it over a little, so you can see there are two.
+    part[0].at.x += 1.0
+    e.picked = e.scene.insert(e.parent(e.picked), move part)
+}
+
+fn Editor.delete_picked(mut e: Editor) {
+    if e.picked == 0 { return }
+    let parent = e.parent(e.picked)
+    let _ = e.scene.take(e.picked)
+    e.picked = parent
+}
+
+fn Editor.parent(e: Editor, i: u64) -> u64 {
+    let j = i
+    while j > 0 && e.scene.nodes[j].depth >= e.scene.nodes[i].depth { j -= 1 }
+    j
+}
+
+fn Editor.view(e: Editor) -> Box { rect(LEFT, TOP, e.w - LEFT - RIGHT, e.h - TOP - BOTTOM) }
+
+/// Once round the loop.
+fn Editor.frame(mut e: Editor, is_open: bool) needs { Window, std.sys.Fs } {
+    e.w = Window.width().to_f32()
+    e.h = Window.height().to_f32()
+    e.ui.begin()
+    if !is_open {
+        e.ui.is_done = true
+        e.is_closing = true
+    }
+    // While it asks about saving, nothing else can be clicked.
+    let (x, y) = (e.ui.x, e.ui.y)
+    if e.is_closing { e.ui.x = -1000.0 } else { e.camera.fly(Window.seconds()) }
+    e.outlines()
+    e.details()
+    e.node_list()
+    e.file_list()
+    e.toolbar()
+    if !e.is_closing {
+        e.pick()
+        e.shortcuts()
+    }
+    e.notice()
+    e.ui.x = x
+    e.ui.y = y
+    if e.is_closing { e.ask_to_save() }
+}
+
+fn Editor.shortcuts(mut e: Editor) needs { Window, std.sys.Fs } {
+    if held("Left Command") + held("Right Command") > 0.0 {
+        if pressed("S") {
+            // Whatever you were typing has only just gone in.
+            e.notice()
+            let _ = e.save()
+        }
+        if pressed("Z") { e.undo(held("Left Shift") + held("Right Shift") > 0.0) }
+        if pressed("D") { e.copy_picked() }
+    } else if e.ui.typing == "" && Window.looking() == 0 {
+        if pressed("Backspace") || pressed("Delete") { e.delete_picked() }
+        if pressed("P") { e.look.is_ps1 = !e.look.is_ps1 }
+        if pressed("F") { e.go_to_picked() }
+    }
+}
+
+/// Moves the camera so that you can see the picked node.
+fn Editor.go_to_picked(mut e: Editor) {
+    let p = e.scene.places()[e.picked]
+    let size = if e.scene.nodes[e.picked].kind == .Model { std.f32.clamp(p.size().length(), 1.0, 15.0) } else { 2.0 }
+    e.camera.at = p.at.sub(e.camera.ahead().times(size * 1.5 + 1.0))
+}
+
+fn Editor.toolbar(mut e: Editor) needs { Window, std.sys.Fs } {
+    e.ui.box(rect(0.0, 0.0, e.w, TOP), PANEL)
+    let mark = if e.now == e.saved { "" } else { " *" }
+    e.ui.text(fit("${e.file}$mark", LEFT - 20.0), 12.0, 12.0, PALE)
+    if e.ui.button("Save", rect(LEFT, 7.0, 60.0, 26.0)) {
+        e.notice()
+        let _ = e.save()
+    }
+    if e.ui.button("Undo", rect(LEFT + 68.0, 7.0, 60.0, 26.0)) { e.undo(false) }
+    if e.ui.button("Redo", rect(LEFT + 136.0, 7.0, 60.0, 26.0)) { e.undo(true) }
+    if e.ui.button(if e.look.is_ps1 { "PS1 look: on" } else { "PS1 look: off" }, rect(LEFT + 204.0, 7.0, 124.0, 26.0)) { e.look.is_ps1 = !e.look.is_ps1 }
+}
+
+/// The nodes on the left. Click one to pick it, or drag it onto another to put it inside.
+fn Editor.node_list(mut e: Editor) needs { Window } {
+    let panel = rect(0.0, TOP, LEFT, e.h - TOP - BOTTOM)
+    e.ui.box(panel, PANEL)
+    for i in 0..4u64 {
+        let spot = rect(8.0 + (i % 2).to_f32() * 114.0, TOP + 8.0 + (i / 2).to_f32() * 30.0, 110.0, 26.0)
+        if e.ui.button("+ ${KINDS[i].name()}", spot) { e.add(KINDS[i]) }
+    }
+    let top = TOP + 74.0
+    let room = ((e.h - BOTTOM - top) / ROW).to_u64()
+    let count = e.scene.nodes.len()
+    if e.ui.is_over(panel) {
+        let wheel = Window.wheel()
+        if wheel < 0.0 { e.scroll += 1 }
+        if wheel > 0.0 && e.scroll > 0 { e.scroll -= 1 }
+    }
+    e.scroll = std.num.min(e.scroll, if count > room { count - room } else { 0 })
+    let dropped: Option<u64> = .None
+    for i in e.scroll..std.num.min(count, e.scroll + room) {
+        let r = rect(0.0, top + (i - e.scroll).to_f32() * ROW, LEFT, ROW)
+        let over = e.ui.is_over(r)
+        if i == e.picked { e.ui.box(r, PICKED) } else if over { e.ui.box(r, BUTTON) }
+        let n = e.scene.nodes[i]
+        let x = 12.0 + std.f32.min(n.depth.to_f32() * 14.0, 130.0)
+        let color = kind_color(n.kind)
+        let words = fit(n.name, LEFT - x - 20.0)
+        e.ui.box(rect(x, r.y + 8.0, 7.0, 7.0), color)
+        e.ui.text(words, x + 14.0, r.y + 3.0, PALE)
+        if over && e.ui.clicked {
+            e.picked = i
+            e.ui.hot = "node"
+            e.ui.hot_x = e.ui.y
+        }
+        if over && e.ui.let_go && e.ui.hot == "node" { dropped = .Some(i) }
+    }
+    if e.ui.hot != "node" { return }
+    if std.f32.abs(e.ui.y - e.ui.hot_x) > 8.0 {
+        let name = e.scene.nodes[e.picked].name.clone()
+        e.ui.text(name, e.ui.x + 14.0, e.ui.y - 8.0, GOLD)
+    }
+    if dropped is .Some(i) && i != e.picked && i != e.parent(e.picked) {
+        let to = e.scene.nodes[i].name.clone()
+        let before = e.scene.write()
+        e.picked = e.scene.move_into(e.picked, i)
+        e.message = if e.scene.write() == before { "A node can't go inside itself." } else { "It's inside $to now, and moves along with it." }
+    }
+}
+
+fn kind_color(kind: Kind) -> u32 {
+    match kind {
+        .Node => DIM
+        .Model => BLUE
+        .Light => GOLD
+        .Camera => GREEN
+    }
+}
+
+/// Three numbers in a row. Gives what they are now.
+fn Editor.three(mut e: Editor, label: str, y: f32, v: V3, step: f32) -> V3 {
+    let x = e.w - RIGHT + 12.0
+    e.ui.text(label, x, y, DIM)
+    let wide = (RIGHT - 36.0) / 3.0
+    v3(
+        e.ui.number("$label x", rect(x, y + 19.0, wide, 23.0), v.x, step, RED), e.ui.number("$label y", rect(x + wide + 6.0, y + 19.0, wide, 23.0), v.y, step, GREEN)
+        e.ui.number("$label z", rect(x + wide * 2.0 + 12.0, y + 19.0, wide, 23.0), v.z, step, BLUE)
+    )
+}
+
+/// Everything about the picked node, on the right.
+fn Editor.details(mut e: Editor) {
+    e.ui.box(rect(e.w - RIGHT, TOP, RIGHT, e.h - TOP - BOTTOM), PANEL)
+    let i = e.picked
+    let x = e.w - RIGHT + 12.0
+    let wide = RIGHT - 24.0
+    let n = e.scene.nodes[i].clone()
+    e.ui.text(n.kind.name(), x, TOP + 10.0, kind_color(n.kind))
+    if e.ui.words("name", rect(x, TOP + 31.0, wide, 23.0), n.name) is .Some(name) { if !name.is_empty() { n.name = name } }
+    n.at = e.three("Position", TOP + 62.0, n.at, 0.05)
+    n.turn = e.three("Turn", TOP + 110.0, n.turn, 1.0)
+    let size = e.three("Size", TOP + 158.0, n.size, 0.05)
+    n.size = v3(std.f32.max(size.x, 0.01), std.f32.max(size.y, 0.01), std.f32.max(size.z, 0.01))
+    let y = TOP + 206.0
+    if n.kind == .Model || n.kind == .Light {
+        let c = e.three("Color", y, n.color, 1.0)
+        n.color = v3(std.f32.clamp(c.x, 0.0, 255.0), std.f32.clamp(c.y, 0.0, 255.0), std.f32.clamp(c.z, 0.0, 255.0))
+        let shown = n.color.x.to_u32() * 65536 + n.color.y.to_u32() * 256 + n.color.z.to_u32()
+        e.ui.box(rect(x + 48.0, y + 1.0, wide - 48.0, 14.0), shown)
+        y += 48.0
+    }
+    if n.kind == .Model {
+        e.ui.text("Shape", x, y, DIM)
+        for j in 0..4u64 {
+            let spot = rect(x + (j % 2).to_f32() * (wide / 2.0 + 3.0), y + 19.0 + (j / 2).to_f32() * 29.0, wide / 2.0 - 3.0, 25.0)
+            if e.ui.button(SHAPES[j], spot) { n.shape = SHAPES[j].clone() }
+            if n.shape == SHAPES[j] { e.ui.box(rect(spot.x, spot.y + 23.0, spot.w, 2.0), GOLD) }
+        }
+    }
+    if n.kind == .Light {
+        e.ui.text("Brightness", x, y, DIM)
+        e.ui.text("Reach in metres", x + wide / 2.0 + 3.0, y, DIM)
+        n.power = std.f32.max(e.ui.number("power", rect(x, y + 19.0, wide / 2.0 - 3.0, 23.0), n.power, 0.05, GOLD), 0.0)
+        n.reach = std.f32.max(e.ui.number("reach", rect(x + wide / 2.0 + 3.0, y + 19.0, wide / 2.0 - 3.0, 23.0), n.reach, 0.1, GOLD), 0.1)
+    }
+    if n.kind == .Camera && e.ui.button("Look through it", rect(x, y + 4.0, wide, 26.0)) {
+        let p = e.scene.places()[i]
+        let turn = p.turn()
+        e.camera = Camera { at: p.at, turn: turn.y, tilt: std.f32.clamp(turn.x, -89.0, 89.0) }
+    }
+    e.scene.nodes[i] = move n
+}
+
+/// The project's files, along the bottom, and the latest message.
+fn Editor.file_list(mut e: Editor) needs { std.sys.Fs } {
+    let top = e.h - BOTTOM
+    e.ui.box(rect(0.0, top, e.w, BOTTOM), PANEL)
+    e.ui.box(rect(0.0, top, e.w, 1.0), EDGE)
+    e.ui.text("Files", 12.0, top + 9.0, DIM)
+    e.ui.text(fit(e.message, e.w - LEFT - 12.0), LEFT, top + 9.0, GOLD)
+    let wanted: Option<str> = .None
+    let (x, y): (f32, f32) = (12.0, top + 34.0)
+    if e.ui.button("+ Scene", rect(x, y, 90.0, 26.0)) { wanted = .Some("") }
+    x += 98.0
+    for i in 0..e.files.len() {
+        let name = e.files[i].clone()
+        let wide = name.len().to_f32() * 8.0 + 20.0
+        if x + wide > e.w - 12.0 {
+            x = 12.0
+            y += 32.0
+        }
+        if y + 26.0 > e.h { break }
+        if name.ends_with(".scene") {
+            if e.ui.button(name, rect(x, y, wide, 26.0)) { wanted = .Some(name) }
+        } else { e.ui.text(name, x + 10.0, y + 5.0, DIM) }
+        x += wide + 8.0
+    }
+    if wanted is .Some(file) {
+        if e.now != e.saved || e.scene.write() != e.now { e.message = "Save this scene first, with Command S." } else if file != "" {
+            let _ = e.open(file)
+        } else {
+            e.file = e.fresh_file()
+            e.scene = starter_scene()
+            e.now = e.scene.write()
+            e.saved = ""
+            e.mesh = e.scene.mesh()
+            e.past.clear()
+            e.future.clear()
+            e.picked = 0
+            e.message = "A new scene. Save it to keep it."
+        }
+    }
+}
+
+/// Where a spot in the world shows up in the window, if it's in front of the camera.
+fn Editor.on_screen(e: Editor, p: V3) -> Option<(f32, f32)> {
+    let to = p.sub(e.camera.at)
+    let far = to.dot(e.camera.ahead())
+    if far < 0.05 { return .None }
+    let v = e.view()
+    let half = v.h / 2.0 / tan(30.0) / far
+    .Some((v.x + v.w / 2.0 + to.dot(e.camera.right()) * half, v.y + v.h / 2.0 - to.dot(e.camera.up()) * half))
+}
+
+fn Editor.line(mut e: Editor, a: V3, b: V3, color: u32) {
+    // Cut off the part behind the camera.
+    let ahead = e.camera.ahead()
+    let (fa, fb) = (a.sub(e.camera.at).dot(ahead), b.sub(e.camera.at).dot(ahead))
+    let near: f32 = 0.06
+    if fa < near && fb < near { return }
+    let (from, to) = (a, b)
+    if fa < near { from = a.add(b.sub(a).times((near - fa) / (fb - fa))) }
+    if fb < near { to = b.add(a.sub(b).times((near - fb) / (fa - fb))) }
+    if e.on_screen(from) is .Some((ax, ay)) { if e.on_screen(to) is .Some((bx, by)) { e.ui.line(ax, ay, bx, by, color) } }
+}
+
+/// The lines around the picked node, and a mark on every light and camera.
+fn Editor.outlines(mut e: Editor) {
+    let places = e.scene.places()
+    for i in 0..places.len() {
+        let kind = e.scene.nodes[i].kind
+        if kind == .Light || kind == .Camera {
+            if e.on_screen(places[i].at) is .Some((x, y)) {
+                e.ui.box(rect(x - 7.0, y - 7.0, 14.0, 14.0), EDGE)
+                e.ui.box(rect(x - 5.0, y - 5.0, 10.0, 10.0), kind_color(kind))
+            }
+        }
+    }
+    let p = places[e.picked]
+    let kind = e.scene.nodes[e.picked].kind
+    if kind == .Model {
+        let high: f32 = if e.scene.nodes[e.picked].shape == "floor" { 0.0 } else { 1.0 }
+        let round = [(-0.5f32, -0.5f32), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)]
+        for i in 0..4u64 {
+            let ((ax, az), (bx, bz)) = (round[i], round[(i + 1) % 4])
+            e.line(p.spot(v3(ax, 0.0, az)), p.spot(v3(bx, 0.0, bz)), GOLD)
+            e.line(p.spot(v3(ax, high, az)), p.spot(v3(bx, high, bz)), GOLD)
+            e.line(p.spot(v3(ax, 0.0, az)), p.spot(v3(ax, high, az)), GOLD)
+        }
+    }
+    if kind == .Camera {
+        // What it can see, 1 metre away.
+        let round = [(-0.77f32, -0.58f32), (0.77, -0.58), (0.77, 0.58), (-0.77, 0.58)]
+        let (x, y, z) = (p.x.unit(), p.y.unit(), p.z.unit())
+        let middle = p.at.sub(z)
+        for i in 0..4u64 {
+            let ((ax, ay), (bx, by)) = (round[i], round[(i + 1) % 4])
+            let a = middle.add(x.times(ax)).add(y.times(ay))
+            e.line(a, middle.add(x.times(bx)).add(y.times(by)), GOLD)
+            e.line(p.at, a, GOLD)
+        }
+    }
+    // Its own right, up and back.
+    e.line(p.at, p.at.add(p.x.unit()), RED)
+    e.line(p.at, p.at.add(p.y.unit()), GREEN)
+    e.line(p.at, p.at.add(p.z.unit()), BLUE)
+}
+
+/// Picks whatever you click on in the 3D view.
+fn Editor.pick(mut e: Editor) {
+    let v = e.view()
+    if !e.ui.clicked || !e.ui.is_over(v) { return }
+    let places = e.scene.places()
+    for i in 0..places.len() {
+        let kind = e.scene.nodes[i].kind
+        if kind != .Light && kind != .Camera { continue }
+        if e.on_screen(places[i].at) is .Some((x, y)) {
+            if std.f32.abs(x - e.ui.x) < 9.0 && std.f32.abs(y - e.ui.y) < 9.0 {
+                e.picked = i
+                return
+            }
+        }
+    }
+    let (x, y) = ((e.ui.x - v.x) / v.w * 2.0 - 1.0, 1.0 - (e.ui.y - v.y) / v.h * 2.0)
+    e.picked = e.mesh.hit(e.camera.at, e.camera.through(x, y, v.w / v.h)) ?? 0
+}
+
+fn Editor.ask_to_save(mut e: Editor) needs { Window, std.sys.Fs } {
+    if e.now == e.saved {
+        e.is_closed = true
+        return
+    }
+    let r = rect(e.w / 2.0 - 210.0, e.h / 2.0 - 60.0, 420.0, 120.0)
+    e.ui.box(rect(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0), GOLD)
+    e.ui.box(r, PANEL)
+    e.ui.text("Save your changes before closing?", r.x + 20.0, r.y + 22.0, PALE)
+    if e.ui.button("Save", rect(r.x + 20.0, r.y + 70.0, 110.0, 30.0)) { if e.save() { e.is_closed = true } else { e.is_closing = false } }
+    if e.ui.button("Don't save", rect(r.x + 140.0, r.y + 70.0, 130.0, 30.0)) { e.is_closed = true }
+    if e.ui.button("Cancel", rect(r.x + 280.0, r.y + 70.0, 110.0, 30.0)) { e.is_closing = false }
+}

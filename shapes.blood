@@ -1,34 +1,131 @@
 namespace gravelocke
 
-/// Adds a flat side with four corners, as two triangles. `middle` is its centre. `right` and `up` go from
-/// there to its edges, seen from the front.
-fn add_side(mut out: Vec<f32>, middle: V3, right: V3, up: V3, color: V3) {
-    let corners: [(f32, f32); 6] = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
-    for (x, y) in corners {
-        let p = middle.add(right.times(x)).add(up.times(y))
-        for n in [p.x, p.y, p.z, x * 0.5 + 0.5, 0.5 - y * 0.5, color.x, color.y, color.z] { out.push(n) }
+/// The triangles of a scene, ready to draw.
+struct Mesh {
+    /// 8 numbers for each corner: its place, its spot on the texture, and its colour.
+    corners: Vec<f32>
+    /// Which node each triangle belongs to, so we know what you clicked on.
+    owners: Vec<u32>
+}
+
+@derive(Copy)
+struct Lamp { at: V3, color: V3, reach: f32 }
+
+/// How much light there is everywhere, even with no lamps.
+const DUSK: f32 = 0.35
+
+/// The light that falls on a spot. `front` is the way its surface faces. The PS1 did this for each corner,
+/// and blended the colours in between.
+fn light_at(lamps: [Lamp], at: V3, front: V3) -> V3 {
+    let sum = v3(DUSK, DUSK, DUSK)
+    for lamp in lamps {
+        let to = lamp.at.sub(at)
+        let far = to.length()
+        if far >= lamp.reach { continue }
+        let fade = 1.0 - far / lamp.reach
+        sum = sum.add(lamp.color.times(std.f32.max(to.unit().dot(front), 0.0) * fade * fade))
     }
+    sum
 }
 
-/// Adds a cube with a different colour on each side.
-fn add_cube(mut out: Vec<f32>, middle: V3, size: f32) {
-    let h = size / 2.0
-    let (x, y, z) = (v3(h, 0.0, 0.0), v3(0.0, h, 0.0), v3(0.0, 0.0, h))
-    add_side(mut out, middle.add(z), x, y, v3(1.0, 0.45, 0.4))
-    add_side(mut out, middle.add(z.times(-1.0)), x.times(-1.0), y, v3(0.45, 0.9, 0.5))
-    add_side(mut out, middle.add(x), z.times(-1.0), y, v3(0.45, 0.6, 1.0))
-    add_side(mut out, middle.add(x.times(-1.0)), z, y, v3(1.0, 0.85, 0.4))
-    add_side(mut out, middle.add(y), x, z.times(-1.0), v3(1.0, 1.0, 1.0))
-    add_side(mut out, middle.add(y.times(-1.0)), x, z, v3(0.8, 0.5, 0.9))
-}
-
-/// Adds a floor made of tiles, each 2 metres across. Big triangles bend too much with the PS1 look.
-fn add_floor(mut out: Vec<f32>, tiles: i32, color: V3) {
-    for i in -tiles..tiles {
-        for j in -tiles..tiles {
-            add_side(mut out, v3(i.to_f32() * 2.0 + 1.0, 0.0, j.to_f32() * 2.0 + 1.0), v3(1.0, 0.0, 0.0), v3(0.0, 0.0, -1.0), color)
+/// Makes one big list of triangles out of all the models.
+fn Scene.mesh(s: Scene) -> Mesh {
+    let out = Mesh { corners: [], owners: [] }
+    let places = s.places()
+    let lamps: Vec<Lamp> = []
+    for i in 0..s.nodes.len() {
+        let n = s.nodes[i]
+        if n.kind == .Light { lamps.push(Lamp { at: places[i].at, color: n.color.times(n.power / 255.0), reach: std.f32.max(n.reach, 0.01) }) }
+    }
+    for i in 0..s.nodes.len() {
+        if s.nodes[i].kind != .Model { continue }
+        for (a, b, c, d) in shape_sides(s.nodes[i].shape) {
+            let p = places[i]
+            out.add_side((p.spot(a), p.spot(b), p.spot(c), p.spot(d)), s.nodes[i].color.times(1.0 / 255.0), lamps, i.to_u32())
         }
     }
+    out
+}
+
+/// The sides of a shape, each with four corners: bottom left, bottom right, top right and top left.
+/// Shapes are 1 metre big, and stand on the ground.
+fn shape_sides(shape: str) -> Vec<(V3, V3, V3, V3)> {
+    let out: Vec<(V3, V3, V3, V3)> = []
+    let h: f32 = 0.5
+    if shape == "floor" {
+        out.push((v3(-h, 0.0, h), v3(h, 0.0, h), v3(h, 0.0, -h), v3(-h, 0.0, -h)))
+        return out
+    }
+    // Go around the edge of the shape, making the walls as we go.
+    let round: Vec<(f32, f32)> = []
+    if shape == "pillar" {
+        for i in 0..8 { round.push((sin(i.to_f32() * 45.0 - 22.5) * h, cos(i.to_f32() * 45.0 - 22.5) * h)) }
+    } else {
+        for corner in [(-h, h), (h, h), (h, -h), (-h, -h)] { round.push(corner) }
+    }
+    let narrow: f32 = if shape == "pyramid" { 0.0 } else { 1.0 }
+    let count = round.len()
+    for i in 0..count {
+        let ((ax, az), (bx, bz)) = (round[i], round[(i + 1) % count])
+        out.push((v3(ax, 0.0, az), v3(bx, 0.0, bz), v3(bx * narrow, 1.0, bz * narrow), v3(ax * narrow, 1.0, az * narrow)))
+    }
+    // The top and the bottom.
+    let i: u64 = 0
+    while i + 3 < count {
+        let ((ax, az), (bx, bz), (cx, cz), (dx, dz)) = (round[0], round[i + 1], round[i + 2], round[i + 3])
+        if narrow > 0.0 { out.push((v3(ax, 1.0, az), v3(bx, 1.0, bz), v3(cx, 1.0, cz), v3(dx, 1.0, dz))) }
+        out.push((v3(dx, 0.0, dz), v3(cx, 0.0, cz), v3(bx, 0.0, bz), v3(ax, 0.0, az)))
+        i += 2
+    }
+    out
+}
+
+/// Adds one side, cut into pieces about 1 metre big. Big pieces bend too much with the PS1 look, and light
+/// needs corners to fall on.
+fn Mesh.add_side(mut m: Mesh, side: (V3, V3, V3, V3), color: V3, lamps: [Lamp], owner: u32) {
+    let (a, b, c, d) = side
+    let (wide, high) = (b.sub(a).length(), d.sub(a).length())
+    let front = b.sub(a).cross(d.sub(a)).unit()
+    let across = std.f32.clamp(std.f32.ceil(wide - 0.01), 1.0, 40.0)
+    let up = std.f32.clamp(std.f32.ceil(high - 0.01), 1.0, 40.0)
+    for i in 0..across.to_i32() {
+        for j in 0..up.to_i32() {
+            for (x, y) in [(0.0f32, 0.0f32), (1.0, 0.0), (1.0, 1.0), (0.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+                let (u, v) = ((i.to_f32() + x) / across, (j.to_f32() + y) / up)
+                let low = a.add(b.sub(a).times(u))
+                let p = low.add(d.add(c.sub(d).times(u)).sub(low).times(v))
+                let light = light_at(lamps, p, front)
+                // One texture covers 2 metres.
+                for n in [p.x, p.y, p.z, u * wide / 2.0, -v * high / 2.0, color.x * light.x, color.y * light.y, color.z * light.z] { m.corners.push(n) }
+            }
+            m.owners.push(owner)
+            m.owners.push(owner)
+        }
+    }
+}
+
+fn Mesh.corner(m: Mesh, i: u64) -> V3 { v3(m.corners[i * 8], m.corners[i * 8 + 1], m.corners[i * 8 + 2]) }
+
+/// The first node that a straight line hits.
+fn Mesh.hit(m: Mesh, from: V3, way: V3) -> Option<u64> {
+    let best: Option<u64> = .None
+    let nearest: f32 = 1.0e9
+    for t in 0..m.owners.len() {
+        let a = m.corner(t * 3)
+        let (ab, ac) = (m.corner(t * 3 + 1).sub(a), m.corner(t * 3 + 2).sub(a))
+        let q = way.cross(ac)
+        let facing = ab.dot(q)
+        // Triangles that face away can't be seen, so they can't be clicked either.
+        if facing < 0.0000001 { continue }
+        let s = from.sub(a)
+        let r = s.cross(ab)
+        let (u, v, far) = (s.dot(q) / facing, way.dot(r) / facing, ac.dot(r) / facing)
+        if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && far > 0.05 && far < nearest {
+            nearest = far
+            best = .Some(m.owners[t].to_u64())
+        }
+    }
+    best
 }
 
 const PICTURE: u32 = 64

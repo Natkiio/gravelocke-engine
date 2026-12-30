@@ -12,11 +12,28 @@ extern service Window {
     fn mouse_y() -> f32 = "window_mouse_y"
     fn held(key: [u8]) -> i32 = "window_held"
     fn pressed(key: [u8]) -> i32 = "window_pressed"
-    fn shape() -> f32 = "window_shape"
-    fn height() -> i32 = "window_height"
+    fn wheel() -> f32 = "window_wheel"
+    /// 1 while the player is looking around with the mouse.
+    fn looking() -> i32 = "window_looking"
+    /// 1 at the moment the left button goes down.
+    fn clicked() -> i32 = "window_clicked"
+    /// 1 for as long as it stays down.
+    fn holding() -> i32 = "window_holding"
+    fn pointer_x() -> f32 = "window_pointer_x"
+    fn pointer_y() -> f32 = "window_pointer_y"
+    /// The letters typed since last time, one by one, and then 0.
+    fn letter(i: i32) -> u32 = "window_letter"
 
+    fn width() -> i32 = "window_width"
+    fn height() -> i32 = "window_height"
+    fn density() -> f32 = "window_density"
+    fn home(mut out: [u8]) -> u64 = "window_home"
+    fn files(folder: [u8], mut out: [u8]) -> u64 = "window_files"
+
+    fn font() -> i32 = "window_font"
     fn picture(pixels: [u8], size: u32) = "window_picture"
-    fn triangles(corners: [f32]) = "window_triangles"
+    /// List 0 is the 3D world, and list 1 is the panels.
+    fn triangles(list: u32, corners: [f32]) = "window_triangles"
     fn show(view: [f32]) = "window_show"
 }
 
@@ -25,3 +42,23 @@ fn held(key: str) -> f32 needs { Window } { Window.held(std.bytes.of_str(key)).t
 
 /// True once, at the moment a key goes down.
 fn pressed(key: str) -> bool needs { Window } { Window.pressed(std.bytes.of_str(key)) != 0 }
+
+/// The folder that the program is in.
+fn home() -> str needs { Window } {
+    let out: Vec<u8> = []
+    for _ in 0..4096 { out.push(0) }
+    let n = Window.home(mut out)
+    out.truncate(n)
+    out.into_str_lossy()
+}
+
+/// The names of the files in a folder.
+fn files_in(folder: str) -> Vec<str> needs { Window } {
+    let out: Vec<u8> = []
+    for _ in 0..65536 { out.push(0) }
+    let n = Window.files(std.bytes.of_str(folder), mut out)
+    out.truncate(n)
+    let names: Vec<str> = []
+    for name in out.into_str_lossy().lines() { if !name.is_empty() && !name.starts_with(".") { names.push(name.clone()) } }
+    names
+}

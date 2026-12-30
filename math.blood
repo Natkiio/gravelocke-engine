@@ -7,6 +7,7 @@ struct V3 { x: f32, y: f32, z: f32 }
 fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x: x, y: y, z: z } }
 
 fn V3.add(a: V3, b: V3) -> V3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+fn V3.sub(a: V3, b: V3) -> V3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
 fn V3.times(a: V3, n: f32) -> V3 { v3(a.x * n, a.y * n, a.z * n) }
 
 /// How much two directions agree: 1 if they're the same, 0 if they're square to each other.
@@ -14,6 +15,54 @@ fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
 
 /// The direction that's square to both.
 fn V3.cross(a: V3, b: V3) -> V3 { v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+
+fn V3.length(a: V3) -> f32 { std.f32.sqrt(a.dot(a)) }
+
+/// The same direction, but 1 long.
+fn V3.unit(a: V3) -> V3 { a.times(1.0 / std.f32.max(a.length(), 0.000001)) }
+
+/// Turns `a` by an amount around Z, then X, then Y, all in degrees. Godot does it in that order too.
+fn V3.turned(a: V3, turn: V3) -> V3 {
+    let b = v3(a.x * cos(turn.z) - a.y * sin(turn.z), a.x * sin(turn.z) + a.y * cos(turn.z), a.z)
+    let c = v3(b.x, b.y * cos(turn.x) - b.z * sin(turn.x), b.y * sin(turn.x) + b.z * cos(turn.x))
+    v3(c.x * cos(turn.y) + c.z * sin(turn.y), c.y, c.z * cos(turn.y) - c.x * sin(turn.y))
+}
+
+/// Where something really is: its middle, and which way its own right, up and back point. How long those
+/// three are is its size.
+@derive(Copy)
+struct Place { at: V3, x: V3, y: V3, z: V3 }
+
+fn place(at: V3, turn: V3, size: V3) -> Place {
+    Place { at: at, x: v3(size.x, 0.0, 0.0).turned(turn), y: v3(0.0, size.y, 0.0).turned(turn), z: v3(0.0, 0.0, size.z).turned(turn) }
+}
+
+fn Place.along(p: Place, v: V3) -> V3 { p.x.times(v.x).add(p.y.times(v.y)).add(p.z.times(v.z)) }
+
+/// Where a spot on the thing ends up in the world.
+fn Place.spot(p: Place, v: V3) -> V3 { p.at.add(p.along(v)) }
+
+/// Where something inside this one ends up.
+fn Place.then(p: Place, inner: Place) -> Place { Place { at: p.spot(inner.at), x: p.along(inner.x), y: p.along(inner.y), z: p.along(inner.z) } }
+
+/// The opposite of `along`: from a direction in the world to the thing's own.
+fn Place.back_along(p: Place, v: V3) -> V3 {
+    let (a, b, c) = (p.y.cross(p.z), p.z.cross(p.x), p.x.cross(p.y))
+    let n = p.x.dot(a)
+    v3(v.dot(a) / n, v.dot(b) / n, v.dot(c) / n)
+}
+
+fn Place.size(p: Place) -> V3 { v3(p.x.length(), p.y.length(), p.z.length()) }
+
+/// The three angles that `turned` would need.
+fn Place.turn(p: Place) -> V3 {
+    let (x, y, z) = (p.x.unit(), p.y.unit(), p.z.unit())
+    let to_degrees = 180.0 / std.f32.PI
+    let tilt = std.f32.asin(std.f32.clamp(-z.y, -1.0, 1.0)) * to_degrees
+    // Pointing straight up or down, two of the angles do the same thing, so use only one.
+    if std.f32.abs(z.y) > 0.99999 { return v3(tilt, std.f32.atan2(-x.z, x.x) * to_degrees, 0.0) }
+    v3(tilt, std.f32.atan2(z.x, z.z) * to_degrees, std.f32.atan2(x.y, y.y) * to_degrees).add(v3(0.0, 0.0, 0.0))
+}
 
 fn sin(degrees: f32) -> f32 { std.f32.sin(degrees * std.f32.PI / 180.0) }
 fn cos(degrees: f32) -> f32 { std.f32.cos(degrees * std.f32.PI / 180.0) }

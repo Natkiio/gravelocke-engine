@@ -1,0 +1,196 @@
+/// Everything in a game is a node, and nodes can sit inside other nodes.
+namespace gravelocke
+
+@derive(Copy, Eq)
+enum Kind { Node, Model, Light, Camera }
+
+const KINDS: [Kind; 4] = [.Node, .Model, .Light, .Camera]
+
+fn Kind.name(k: Kind) -> str {
+    match k {
+        .Node => "Node"
+        .Model => "Model"
+        .Light => "Light"
+        .Camera => "Camera"
+    }
+}
+
+const SHAPES: [str; 4] = ["cube", "floor", "pyramid", "pillar"]
+
+/// `at`, `turn` and `size` are measured from the node it sits in, so moving that one moves this one too.
+struct Node {
+    kind: Kind
+    name: str
+    /// How deep it sits. The top node is 0, and the ones inside it are 1.
+    depth: u64
+    at: V3
+    turn: V3
+    size: V3
+    /// Red, green and blue, from 0 to 255.
+    color: V3
+    /// Only for a Model.
+    shape: str
+    /// Only for a Light: how bright it is, and how many metres it reaches.
+    power: f32
+    reach: f32
+}
+
+fn new_node(kind: Kind) -> Node {
+    Node {
+        kind: kind, name: kind.name(), depth: 1, at: v3(0.0, 0.0, 0.0), turn: v3(0.0, 0.0, 0.0), size: v3(1.0, 1.0, 1.0)
+        color: v3(255.0, 255.0, 255.0), shape: "cube", power: 1.0, reach: 8.0
+    }
+}
+
+/// The nodes in the order that the list shows them. Each one comes after the node it sits in, so `depth` is
+/// enough to know what's inside what.
+struct Scene { nodes: Vec<Node> }
+
+/// The first node after `i` that isn't inside it.
+fn Scene.end(s: Scene, i: u64) -> u64 {
+    let j = i + 1
+    while j < s.nodes.len() && s.nodes[j].depth > s.nodes[i].depth { j += 1 }
+    j
+}
+
+/// Where every node really is, after the nodes it sits in have moved it.
+fn Scene.places(s: Scene) -> Vec<Place> {
+    let out: Vec<Place> = []
+    // The latest place at each depth.
+    let above: Vec<Place> = []
+    for n in s.nodes {
+        above.truncate(n.depth)
+        let own = place(n.at, n.turn, n.size)
+        let real = if above.is_empty() { own } else { above[above.len() - 1].then(own) }
+        above.push(real)
+        out.push(real)
+    }
+    out
+}
+
+/// Puts nodes at the end of node `parent`, and gives where they went.
+fn Scene.insert(mut s: Scene, parent: u64, move part: Vec<Node>) -> u64 {
+    let at = s.end(parent)
+    let depth = s.nodes[parent].depth + 1
+    let first = part[0].depth
+    let i = at
+    for n in move part {
+        n.depth = n.depth - first + depth
+        let _ = try s.nodes.insert(i, move n)
+        i += 1
+    }
+    at
+}
+
+/// Takes out node `i` and everything inside it.
+fn Scene.take(mut s: Scene, i: u64) -> Vec<Node> {
+    let count = s.end(i) - i
+    let out: Vec<Node> = []
+    for _ in 0..count { if (try s.nodes.remove(i)) is .Ok(n) { out.push(move n) } }
+    out
+}
+
+/// Moves node `i` into node `parent`, without moving it in the world. Gives its new spot in the list.
+fn Scene.move_into(mut s: Scene, i: u64, parent: u64) -> u64 {
+    // Nothing can go inside itself, and the top node stays at the top.
+    if i == 0 || parent >= i && parent < s.end(i) { return i }
+    let places = s.places()
+    let (real, over) = (places[i], places[parent])
+    let own = Place { at: over.back_along(real.at.sub(over.at)), x: over.back_along(real.x), y: over.back_along(real.y), z: over.back_along(real.z) }
+    let count = s.end(i) - i
+    let part = s.take(i)
+    part[0].at = own.at
+    part[0].turn = own.turn()
+    part[0].size = own.size()
+    s.insert(if parent > i { parent - count } else { parent }, move part)
+}
+
+// Scene files are plain text, so you can read them, and see what changed on GitHub.
+
+@derive(Copy, Eq, Show)
+struct BadScene { line: u64 }
+
+fn Scene.write(s: Scene) -> str {
+    let out = "gravelocke scene 1\n"
+    for n in s.nodes {
+        out.push("\n${n.kind.name()} ${n.depth} ${n.name}\n")
+        for (word, v) in [("at", n.at), ("turn", n.turn), ("size", n.size), ("color", n.color)] { out.push("  $word ${v.x} ${v.y} ${v.z}\n") }
+        if n.kind == .Model { out.push("  shape ${n.shape}\n") }
+        if n.kind == .Light { out.push("  power ${n.power}\n  reach ${n.reach}\n") }
+    }
+    out
+}
+
+fn read_scene(text: str) -> Scene fails { BadScene } {
+    let s = Scene { nodes: [] }
+    let at: u64 = 0
+    for raw in text.lines() {
+        at += 1
+        let line = raw.trim()
+        if at == 1 {
+            // A newer kind of scene might lose something if we opened it and saved it.
+            if line != "gravelocke scene 1" { fail BadScene { line: at } }
+            continue
+        }
+        if line.is_empty() { continue }
+        let words = line.split(" ")
+        let bad = BadScene { line: at }
+        if words.len() < 2 { fail bad }
+        let is_node = false
+        for kind in KINDS {
+            if words[0] != kind.name() { continue }
+            is_node = true
+            let n = new_node(kind)
+            n.depth = std.num.parse_u64(words[1]) catch { _ => fail bad }
+            let start = words[0].len() + words[1].len() + 2
+            n.name = if start < line.len() { line[start..line.len()].clone() } else { kind.name() }
+            // Only the first node is at the top, and no node can skip a level.
+            let is_fine = if s.nodes.is_empty() { n.depth == 0 } else { n.depth > 0 && n.depth <= s.nodes[s.nodes.len() - 1].depth + 1 }
+            if !is_fine { fail bad }
+            s.nodes.push(move n)
+        }
+        if is_node { continue }
+        if s.nodes.is_empty() { fail bad }
+        let last = s.nodes.len() - 1
+        if words[0] == "shape" {
+            let is_known = false
+            for shape in SHAPES { if words[1] == shape { is_known = true } }
+            if !is_known { fail bad }
+            s.nodes[last].shape = words[1].clone()
+            continue
+        }
+        let numbers: Vec<f32> = []
+        for i in 1..words.len() {
+            let x = std.num.parse_f32(words[i]) catch { std.Malformed { .. } => fail bad }
+            if !std.f32.is_finite(x) { fail bad }
+            numbers.push(x)
+        }
+        if words[0] == "power" { s.nodes[last].power = numbers[0] } else if words[0] == "reach" { s.nodes[last].reach = numbers[0] } else {
+            if numbers.len() != 3 { fail bad }
+            let v = v3(numbers[0], numbers[1], numbers[2])
+            if words[0] == "at" { s.nodes[last].at = v } else if words[0] == "turn" { s.nodes[last].turn = v } else if words[0] == "size" { s.nodes[last].size = v } else if words[0] == "color" { s.nodes[last].color = v } else { fail bad }
+        }
+    }
+    if s.nodes.is_empty() { fail BadScene { line: at } }
+    s
+}
+
+/// What a new scene starts with.
+fn starter_scene() -> Scene {
+    let s = Scene { nodes: [] }
+    let top = new_node(.Node)
+    top.name = "Scene"
+    top.depth = 0
+    s.nodes.push(move top)
+    let floor = new_node(.Model)
+    floor.name = "Floor"
+    floor.shape = "floor"
+    floor.size = v3(40.0, 1.0, 40.0)
+    floor.color = v3(140.0, 153.0, 140.0)
+    s.nodes.push(move floor)
+    let light = new_node(.Light)
+    light.at = v3(2.0, 3.0, 2.0)
+    light.reach = 14.0
+    s.nodes.push(move light)
+    s
+}

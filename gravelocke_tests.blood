@@ -1,0 +1,71 @@
+namespace gravelocke
+
+fn close(a: V3, b: V3) -> bool { a.sub(b).length() < 0.01 }
+
+/// A box inside a turned holder, a light, and another holder.
+fn sample() -> Scene {
+    let s = starter_scene()
+    for (depth, kind) in [(1u64, Kind.Node), (2, Kind.Model), (3, Kind.Light), (1, Kind.Node)] {
+        let n = new_node(kind)
+        n.depth = depth
+        n.name = "Thing number ${s.nodes.len()}"
+        n.at = v3(1.5, -2.25, depth.to_f32())
+        n.turn = v3(20.0, 130.0, -35.0)
+        n.color = v3(12.0, 200.0, 7.0)
+        n.shape = "pillar"
+        s.nodes.push(move n)
+    }
+    s
+}
+
+test "a saved scene opens just the same" {
+    let text = sample().write()
+    match (try read_scene(text)) {
+        .Ok(s) => assert s.write() == text
+        .Err(_) => assert false
+    }
+}
+
+test "broken scenes are refused" {
+    let top = "gravelocke scene 1\nNode 0 Top\n"
+    assert (try read_scene(top)) is .Ok(_)
+    for text in ["", "gravelocke scene 2\nNode 0 Top", "gravelocke scene 1", "gravelocke scene 1\nat 1 2 3", "${top}Node 2 Too deep", "${top}Node 0 Second top", "${top}at 1 2", "${top}at 1 2 x", "${top}Rocket 1 X", "${top}shape banana"] {
+        assert (try read_scene(text)) is .Err(_)
+    }
+}
+
+test "putting a node inside another doesn't move it in the world" {
+    let s = sample()
+    // Node 4 is the box, with a light in it. Node 6 is the last holder.
+    let (before, inner) = (s.places()[4], s.places()[5])
+    let i = s.move_into(4, 6)
+    let after = s.places()
+    assert s.nodes[i].name == "Thing number 4"
+    assert s.nodes[i].depth == 2 && s.nodes[i + 1].depth == 3
+    assert close(after[i].at, before.at) && close(after[i].x, before.x) && close(after[i].z, before.z)
+    assert close(after[i + 1].at, inner.at)
+    assert (try read_scene(s.write())) is .Ok(_)
+}
+
+test "a node can't go inside itself" {
+    let s = sample()
+    let text = s.write()
+    let _ = s.move_into(3, 5)
+    let _ = s.move_into(3, 3)
+    let _ = s.move_into(0, 4)
+    assert s.write() == text
+}
+
+test "clicking finds the nearest shape" {
+    let s = starter_scene()
+    for z in [0.0f32, -5.0] {
+        let n = new_node(.Model)
+        n.at = v3(0.0, 0.0, z)
+        s.nodes.push(move n)
+    }
+    let m = s.mesh()
+    assert m.hit(v3(0.0, 0.5, 6.0), v3(0.0, 0.0, -1.0)) == .Some(3u64)
+    assert m.hit(v3(0.0, 0.5, -9.0), v3(0.0, 0.0, 1.0)) == .Some(4u64)
+    assert m.hit(v3(5.0, 3.0, 0.0), v3(0.0, -1.0, 0.0)) == .Some(1u64)
+    assert m.hit(v3(0.0, 0.5, 6.0), v3(0.0, 1.0, 0.0)) == .None
+}

@@ -8,32 +8,40 @@
 
 static SDL_Window *window;
 static SDL_GPUDevice *card;
-static SDL_GPUGraphicsPipeline *recipe;
-static SDL_GPUBuffer *corners;         // Corners, in the graphics card's own memory.
-static SDL_GPUTransferBuffer *carrier; // Carries them there from ours.
-static uint32_t corner_count;
-static SDL_GPUTexture *picture; // The texture.
-static SDL_GPUSampler *reader;  // How to read it: sharp squares, repeating.
+// Two lists of triangles: 0 is the 3D world, and 1 is the editor's panels.
+static struct {
+    SDL_GPUGraphicsPipeline *recipe;
+    SDL_GPUBuffer *corners;         // Corners, in the graphics card's own memory.
+    SDL_GPUTransferBuffer *carrier; // Carries them there from ours.
+    uint32_t count;
+    SDL_GPUTexture *picture; // The world's texture, or the font.
+    SDL_GPUSampler *reader;  // How to read it: sharp squares for the world, smooth for the font.
+    bool is_new;             // Whether there are corners that still have to be sent.
+} lists[2];
 static SDL_GPUTexture *canvas;  // We draw here first, then stretch it over the window.
 static SDL_GPUTexture *depth;   // How far away each pixel of the canvas is, so near things hide far ones.
 static uint32_t canvas_width, canvas_height;
 
 static uint64_t last_time;
-static float seconds, mouse_x, mouse_y;
+static float seconds, mouse_x, mouse_y, wheel;
+static bool clicked, looking;
+static char letters[32]; // What was typed.
+static int letter_count;
 static bool pressed[SDL_SCANCODE_COUNT];
 
-static SDL_GPUShader *shader(const char *name, SDL_GPUShaderStage stage, uint32_t pictures) {
+static SDL_GPUShader *shader(const char *name, SDL_GPUShaderStage stage, uint32_t views, uint32_t pictures) {
     SDL_GPUShaderCreateInfo info = {
         .code = (const uint8_t *)SHADERS, .code_size = SDL_strlen(SHADERS) + 1, .entrypoint = name, .format = SDL_GPU_SHADERFORMAT_MSL,
-        .stage = stage, .num_uniform_buffers = 1, .num_samplers = pictures,
+        .stage = stage, .num_uniform_buffers = views, .num_samplers = pictures,
     };
     return SDL_CreateGPUShader(card, &info);
 }
 
-// The recipe tells the graphics card how to turn our corners into a picture.
-static int make_recipe(void) {
-    SDL_GPUShader *corner = shader("corner_shader", SDL_GPU_SHADERSTAGE_VERTEX, 0), *pixel = shader("pixel_shader", SDL_GPU_SHADERSTAGE_FRAGMENT, 1);
-    if (!corner || !pixel) return 0;
+// A recipe tells the graphics card how to turn a list of corners into a picture.
+static SDL_GPUGraphicsPipeline *make_recipe(bool is_panel) {
+    SDL_GPUShader *corner = shader(is_panel ? "panel_corner_shader" : "corner_shader", SDL_GPU_SHADERSTAGE_VERTEX, 1, 0);
+    SDL_GPUShader *pixel = shader(is_panel ? "panel_pixel_shader" : "pixel_shader", SDL_GPU_SHADERSTAGE_FRAGMENT, is_panel ? 0 : 1, 1);
+    if (!corner || !pixel) return NULL;
     SDL_GPUVertexBufferDescription list = {.slot = 0, .pitch = CORNER, .input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX};
     SDL_GPUVertexAttribute parts[] = {
         {.location = 0, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, .offset = 0},  // Its place.
@@ -46,18 +54,27 @@ static int make_recipe(void) {
         .fragment_shader = pixel,
         .vertex_input_state = {.vertex_buffer_descriptions = &list, .num_vertex_buffers = 1, .vertex_attributes = parts, .num_vertex_attributes = 3},
         .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
-        // Skip triangles that face away from us, as they're on the far side of something solid.
-        .rasterizer_state = {.cull_mode = SDL_GPU_CULLMODE_BACK, .front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE},
-        .depth_stencil_state = {.enable_depth_test = true, .enable_depth_write = true, .compare_op = SDL_GPU_COMPAREOP_LESS},
-        .target_info = {
-            .color_target_descriptions = &paper, .num_color_targets = 1,
-            .has_depth_stencil_target = true, .depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
-        },
+        .target_info = {.color_target_descriptions = &paper, .num_color_targets = 1},
     };
-    recipe = SDL_CreateGPUGraphicsPipeline(card, &info);
+    if (is_panel) {
+        // Mixes the edges of letters with what's behind them.
+        paper.format = SDL_GetGPUSwapchainTextureFormat(card, window);
+        paper.blend_state = (SDL_GPUColorTargetBlendState){
+            .enable_blend = true, .color_blend_op = SDL_GPU_BLENDOP_ADD, .alpha_blend_op = SDL_GPU_BLENDOP_ADD,
+            .src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA, .dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
+            .src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE, .dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE,
+        };
+    } else {
+        // Skip triangles that face away from us, as they're on the far side of something solid.
+        info.rasterizer_state = (SDL_GPURasterizerState){.cull_mode = SDL_GPU_CULLMODE_BACK, .front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE};
+        info.depth_stencil_state = (SDL_GPUDepthStencilState){.enable_depth_test = true, .enable_depth_write = true, .compare_op = SDL_GPU_COMPAREOP_LESS};
+        info.target_info.has_depth_stencil_target = true;
+        info.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+    }
+    SDL_GPUGraphicsPipeline *recipe = SDL_CreateGPUGraphicsPipeline(card, &info);
     SDL_ReleaseGPUShader(card, corner);
     SDL_ReleaseGPUShader(card, pixel);
-    return recipe != NULL;
+    return recipe;
 }
 
 static SDL_GPUTexture *new_texture(uint32_t width, uint32_t height, SDL_GPUTextureFormat format, SDL_GPUTextureUsageFlags use) {
@@ -72,11 +89,17 @@ int32_t window_open(int32_t width, int32_t height) {
     window = SDL_CreateWindow("Gravelocke", width, height, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     card = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_MSL, false, NULL);
     if (!window || !card || !SDL_ClaimWindowForGPUDevice(card, window)) return 0;
-    corners = SDL_CreateGPUBuffer(card, &(SDL_GPUBufferCreateInfo){.usage = SDL_GPU_BUFFERUSAGE_VERTEX, .size = ROOM});
-    carrier = SDL_CreateGPUTransferBuffer(card, &(SDL_GPUTransferBufferCreateInfo){.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = ROOM});
-    reader = SDL_CreateGPUSampler(card, &(SDL_GPUSamplerCreateInfo){0});
+    SDL_SetWindowMinimumSize(window, 1000, 600);
+    for (int i = 0; i < 2; i++) {
+        lists[i].recipe = make_recipe(i == 1);
+        lists[i].corners = SDL_CreateGPUBuffer(card, &(SDL_GPUBufferCreateInfo){.usage = SDL_GPU_BUFFERUSAGE_VERTEX, .size = ROOM});
+        lists[i].carrier = SDL_CreateGPUTransferBuffer(card, &(SDL_GPUTransferBufferCreateInfo){.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = ROOM});
+        lists[i].reader = SDL_CreateGPUSampler(card, &(SDL_GPUSamplerCreateInfo){.min_filter = i ? SDL_GPU_FILTER_LINEAR : SDL_GPU_FILTER_NEAREST, .mag_filter = i ? SDL_GPU_FILTER_LINEAR : SDL_GPU_FILTER_NEAREST});
+        if (!lists[i].recipe || !lists[i].corners || !lists[i].carrier || !lists[i].reader) return 0;
+    }
+    SDL_StartTextInput(window);
     last_time = SDL_GetTicksNS();
-    return corners && carrier && reader && make_recipe();
+    return 1;
 }
 
 // Reads what happened since last time. Gives 0 once the window has been closed.
@@ -85,16 +108,26 @@ int32_t window_read(void) {
     // After a long pause, carry on as if it was short, so that nothing leaps.
     seconds = SDL_min((now - last_time) / 1e9f, 0.1f);
     last_time = now;
-    mouse_x = mouse_y = 0;
+    mouse_x = mouse_y = wheel = 0;
+    clicked = false;
+    letter_count = 0;
     SDL_zeroa(pressed);
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
         if (event.type == SDL_EVENT_QUIT) return 0;
-        if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) pressed[event.key.scancode] = true;
-        // Hold a button and drag to look around. The pointer hides, so it can't run into an edge.
-        if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) SDL_SetWindowRelativeMouseMode(window, true);
-        if (event.type == SDL_EVENT_MOUSE_BUTTON_UP) SDL_SetWindowRelativeMouseMode(window, false);
-        if (event.type == SDL_EVENT_MOUSE_MOTION && event.motion.state) mouse_x += event.motion.xrel, mouse_y += event.motion.yrel;
+        // Holding backspace keeps deleting. Other keys count once.
+        if (event.type == SDL_EVENT_KEY_DOWN && (!event.key.repeat || event.key.key == SDLK_BACKSPACE)) pressed[event.key.scancode] = true;
+        if (event.type == SDL_EVENT_TEXT_INPUT && !looking)
+            for (const char *c = event.text.text; *c; c++) if (*c >= ' ' && *c < 127 && letter_count < 32) letters[letter_count++] = *c;
+        if (event.type == SDL_EVENT_MOUSE_WHEEL) wheel += event.wheel.y;
+        if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+            // The right button looks around, and so does the left with Option, for trackpads. The pointer
+            // hides, so it can't run into an edge.
+            if (event.button.button == SDL_BUTTON_RIGHT || (SDL_GetModState() & SDL_KMOD_ALT)) SDL_SetWindowRelativeMouseMode(window, looking = true);
+            else if (event.button.button == SDL_BUTTON_LEFT) clicked = true;
+        }
+        if (event.type == SDL_EVENT_MOUSE_BUTTON_UP && looking) SDL_SetWindowRelativeMouseMode(window, looking = false);
+        if (event.type == SDL_EVENT_MOUSE_MOTION && looking) mouse_x += event.motion.xrel, mouse_y += event.motion.yrel;
     }
     return 1;
 }
@@ -103,17 +136,18 @@ float window_seconds(void) { return seconds; }
 float window_mouse_x(void) { return mouse_x; }
 float window_mouse_y(void) { return mouse_y; }
 
-// How wide the window is, compared to its height.
-float window_shape(void) {
-    int width = 16, height = 9;
-    SDL_GetWindowSize(window, &width, &height);
-    return (float)width / (float)SDL_max(height, 1);
-}
-int32_t window_height(void) {
-    int width = 0, height = 0;
-    SDL_GetWindowSizeInPixels(window, &width, &height);
-    return height;
-}
+float window_wheel(void) { return wheel; }
+int32_t window_looking(void) { return looking; }
+int32_t window_clicked(void) { return clicked; }
+int32_t window_holding(void) { return !looking && (SDL_GetMouseState(NULL, NULL) & SDL_BUTTON_LMASK) != 0; }
+float window_pointer_x(void) { float x; SDL_GetMouseState(&x, NULL); return x; }
+float window_pointer_y(void) { float y; SDL_GetMouseState(NULL, &y); return y; }
+uint32_t window_letter(int32_t i) { return i < letter_count ? (uint32_t)letters[i] : 0; }
+
+// Sizes are in points. A sharp screen has 2 pixels for each point.
+int32_t window_width(void) { int w = 0; SDL_GetWindowSize(window, &w, NULL); return w; }
+int32_t window_height(void) { int h = 0; SDL_GetWindowSize(window, NULL, &h); return h; }
+float window_density(void) { return SDL_GetWindowPixelDensity(window); }
 
 // Keys go by their names, such as "W" and "Left Shift".
 static SDL_Scancode key(const uint8_t *name, size_t length) {
@@ -124,28 +158,73 @@ static SDL_Scancode key(const uint8_t *name, size_t length) {
 int32_t window_held(const uint8_t *name, size_t length) { return SDL_GetKeyboardState(NULL)[key(name, length)]; }
 int32_t window_pressed(const uint8_t *name, size_t length) { return pressed[key(name, length)]; }
 
-// Sends a texture to the graphics card. Each pixel is red, green, blue and 255.
-void window_picture(const uint8_t *pixels, size_t count, uint32_t size) {
-    if (count != (size_t)size * size * 4) return;
-    picture = new_texture(size, size, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER);
-    SDL_GPUTransferBuffer *box = SDL_CreateGPUTransferBuffer(card, &(SDL_GPUTransferBufferCreateInfo){.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = (uint32_t)count});
-    SDL_memcpy(SDL_MapGPUTransferBuffer(card, box, false), pixels, count);
+// Sends a texture to the graphics card.
+static void set_picture(int list, const void *pixels, uint32_t width, uint32_t height) {
+    uint32_t size = width * height * 4;
+    lists[list].picture = new_texture(width, height, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER);
+    SDL_GPUTransferBuffer *box = SDL_CreateGPUTransferBuffer(card, &(SDL_GPUTransferBufferCreateInfo){.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = size});
+    SDL_memcpy(SDL_MapGPUTransferBuffer(card, box, false), pixels, size);
     SDL_UnmapGPUTransferBuffer(card, box);
     SDL_GPUCommandBuffer *jobs = SDL_AcquireGPUCommandBuffer(card);
     SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(jobs);
-    SDL_UploadToGPUTexture(copy, &(SDL_GPUTextureTransferInfo){.transfer_buffer = box}, &(SDL_GPUTextureRegion){.texture = picture, .w = size, .h = size, .d = 1}, false);
+    SDL_UploadToGPUTexture(copy, &(SDL_GPUTextureTransferInfo){.transfer_buffer = box}, &(SDL_GPUTextureRegion){.texture = lists[list].picture, .w = width, .h = height, .d = 1}, false);
     SDL_EndGPUCopyPass(copy);
     SDL_SubmitGPUCommandBuffer(jobs);
     SDL_ReleaseGPUTransferBuffer(card, box);
 }
 
-// Chooses the triangles to draw. Every three corners make one.
-void window_triangles(const float *numbers, size_t count) {
+// The world's texture. Each pixel is red, green, blue and 255.
+void window_picture(const uint8_t *pixels, size_t count, uint32_t size) { if (count == (size_t)size * size * 4) set_picture(0, pixels, size, size); }
+
+// The font sits next to the program, in the data folder. Gives 1 if it could be read.
+int32_t window_font(void) {
+    char *path = NULL;
+    SDL_asprintf(&path, "%sdata/font.png", SDL_GetBasePath());
+    SDL_Surface *file = SDL_LoadSurface(path), *font = file ? SDL_ConvertSurface(file, SDL_PIXELFORMAT_RGBA32) : NULL;
+    SDL_free(path);
+    if (!font || font->pitch != font->w * 4) return 0;
+    set_picture(1, font->pixels, font->w, font->h);
+    SDL_DestroySurface(file);
+    SDL_DestroySurface(font);
+    return 1;
+}
+
+// Copies the folder that the program is in, and gives how long its name is.
+size_t window_home(uint8_t *out, size_t room) {
+    const char *path = SDL_GetBasePath();
+    size_t n = path ? SDL_min(SDL_strlen(path), room) : 0;
+    SDL_memcpy(out, path, n);
+    return n;
+}
+
+// Copies the names of the files in a folder, one on each line, and gives how long that is.
+size_t window_files(const uint8_t *folder, size_t length, uint8_t *out, size_t room) {
+    char *path = NULL;
+    SDL_asprintf(&path, "%.*s", (int)length, (const char *)folder);
+    int count = 0;
+    size_t n = 0;
+    char **names = SDL_GlobDirectory(path, "*", 0, &count);
+    for (int i = 0; i < count; i++) {
+        size_t size = SDL_strlen(names[i]);
+        if (n + size + 1 > room) break;
+        SDL_memcpy(out + n, names[i], size);
+        n += size;
+        out[n++] = '\n';
+    }
+    SDL_free(names);
+    SDL_free(path);
+    return n;
+}
+
+// Chooses the triangles for a list. Every three corners make one.
+void window_triangles(uint32_t list, const float *numbers, size_t count) {
+    if (list > 1) return;
     size_t size = SDL_min(count * 4, ROOM);
-    corner_count = (uint32_t)(size / CORNER);
-    void *box = SDL_MapGPUTransferBuffer(card, carrier, true);
+    lists[list].count = (uint32_t)(size / CORNER);
+    lists[list].is_new = true;
+    void *box = SDL_MapGPUTransferBuffer(card, lists[list].carrier, true);
     if (box) SDL_memcpy(box, numbers, size);
-    SDL_UnmapGPUTransferBuffer(card, carrier);
+    SDL_UnmapGPUTransferBuffer(card, lists[list].carrier);
 }
 
 static bool make_canvas(uint32_t width, uint32_t height) {
@@ -158,42 +237,60 @@ static bool make_canvas(uint32_t width, uint32_t height) {
     return canvas && depth;
 }
 
-// Draws the picture and shows it, once the screen is ready for it. `view` is the View in shaders.h.
+static void draw_list(SDL_GPURenderPass *pass, int list) {
+    if (!lists[list].count) return;
+    SDL_BindGPUGraphicsPipeline(pass, lists[list].recipe);
+    SDL_BindGPUVertexBuffers(pass, 0, &(SDL_GPUBufferBinding){.buffer = lists[list].corners}, 1);
+    SDL_BindGPUFragmentSamplers(pass, 0, &(SDL_GPUTextureSamplerBinding){.texture = lists[list].picture, .sampler = lists[list].reader}, 1);
+    SDL_DrawGPUPrimitives(pass, lists[list].count, 1, 0, 0);
+}
+
+// Draws everything and shows it, once the screen is ready for it. `view` is the View in shaders.h, and
+// then where in the window the 3D picture goes: x, y, width and height.
 void window_show(const float *view, size_t count) {
-    if (count != 24 || !picture) return;
+    if (count != 28) return;
     // The graphics card works from a list of jobs. We write the list, then hand it over.
     SDL_GPUCommandBuffer *jobs = SDL_AcquireGPUCommandBuffer(card);
     if (!jobs) return;
     SDL_GPUTexture *screen = NULL;
     uint32_t width = 0, height = 0;
     SDL_WaitAndAcquireGPUSwapchainTexture(jobs, window, &screen, &width, &height);
-    if (screen && corner_count && make_canvas((uint32_t)view[21], (uint32_t)view[22])) {
-        // Job 1: send the corners over.
+    if (screen && make_canvas((uint32_t)view[21], (uint32_t)view[22])) {
+        // Job 1: send over any new corners.
         SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(jobs);
-        SDL_GPUTransferBufferLocation from = {.transfer_buffer = carrier};
-        SDL_GPUBufferRegion to = {.buffer = corners, .size = corner_count * CORNER};
-        SDL_UploadToGPUBuffer(copy, &from, &to, true);
+        for (int i = 0; i < 2; i++) {
+            if (lists[i].is_new && lists[i].count)
+                SDL_UploadToGPUBuffer(copy, &(SDL_GPUTransferBufferLocation){.transfer_buffer = lists[i].carrier}, &(SDL_GPUBufferRegion){.buffer = lists[i].corners, .size = lists[i].count * CORNER}, true);
+            lists[i].is_new = false;
+        }
         SDL_EndGPUCopyPass(copy);
 
-        // Job 2: draw them on the canvas, which starts out as nothing but fog.
+        // Job 2: draw the world on the canvas, which starts out as nothing but fog.
         SDL_PushGPUVertexUniformData(jobs, 0, view, 24 * 4);
         SDL_PushGPUFragmentUniformData(jobs, 0, view, 24 * 4);
         SDL_GPUColorTargetInfo paper = {
             .texture = canvas, .clear_color = {view[16], view[17], view[18], 1}, .load_op = SDL_GPU_LOADOP_CLEAR, .store_op = SDL_GPU_STOREOP_STORE,
         };
         SDL_GPUDepthStencilTargetInfo far_away = {.texture = depth, .clear_depth = 1, .load_op = SDL_GPU_LOADOP_CLEAR};
-        SDL_GPURenderPass *draw = SDL_BeginGPURenderPass(jobs, &paper, 1, &far_away);
-        SDL_BindGPUGraphicsPipeline(draw, recipe);
-        SDL_BindGPUVertexBuffers(draw, 0, &(SDL_GPUBufferBinding){.buffer = corners}, 1);
-        SDL_BindGPUFragmentSamplers(draw, 0, &(SDL_GPUTextureSamplerBinding){.texture = picture, .sampler = reader}, 1);
-        SDL_DrawGPUPrimitives(draw, corner_count, 1, 0, 0);
-        SDL_EndGPURenderPass(draw);
+        SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(jobs, &paper, 1, &far_away);
+        draw_list(pass, 0);
+        SDL_EndGPURenderPass(pass);
 
-        // Job 3: stretch the canvas over the window, keeping the pixels sharp.
+        // Job 3: stretch the canvas over its part of the window, keeping the pixels sharp.
+        float dense = window_density();
+        uint32_t x = SDL_min((uint32_t)(view[24] * dense), width - 1), y = SDL_min((uint32_t)(view[25] * dense), height - 1);
         SDL_BlitGPUTexture(jobs, &(SDL_GPUBlitInfo){
-            .source = {.texture = canvas, .w = canvas_width, .h = canvas_height}, .destination = {.texture = screen, .w = width, .h = height},
-            .load_op = SDL_GPU_LOADOP_DONT_CARE, .filter = SDL_GPU_FILTER_NEAREST,
+            .source = {.texture = canvas, .w = canvas_width, .h = canvas_height},
+            .destination = {.texture = screen, .x = x, .y = y, .w = SDL_min((uint32_t)(view[26] * dense), width - x), .h = SDL_min((uint32_t)(view[27] * dense), height - y)},
+            .load_op = SDL_GPU_LOADOP_CLEAR, .clear_color = {0, 0, 0, 1}, .filter = SDL_GPU_FILTER_NEAREST,
         });
+
+        // Job 4: draw the panels on top.
+        float size[4] = {(float)width / dense, (float)height / dense};
+        SDL_PushGPUVertexUniformData(jobs, 0, size, sizeof size);
+        pass = SDL_BeginGPURenderPass(jobs, &(SDL_GPUColorTargetInfo){.texture = screen, .load_op = SDL_GPU_LOADOP_LOAD, .store_op = SDL_GPU_STOREOP_STORE}, 1, NULL);
+        draw_list(pass, 1);
+        SDL_EndGPURenderPass(pass);
     }
     SDL_SubmitGPUCommandBuffer(jobs);
     // A hidden window has no screen to wait for, so rest a little instead.

@@ -7,8 +7,9 @@ fn Camera.ahead(c: Camera) -> V3 { v3(-sin(c.turn) * cos(c.tilt), sin(c.tilt), -
 fn Camera.right(c: Camera) -> V3 { v3(cos(c.turn), 0.0, -sin(c.turn)) }
 fn Camera.up(c: Camera) -> V3 { c.right().cross(c.ahead()) }
 
-/// Moves with W A S D, goes down and up with Q and E, and looks around with the mouse.
+/// While you're looking around with the mouse, W A S D moves, and Q and E go down and up.
 fn Camera.fly(mut c: Camera, seconds: f32) needs { Window } {
+    if Window.looking() == 0 { return }
     c.turn -= Window.mouse_x() * 0.2
     // Stop just before straight up and down, or everything flips over.
     c.tilt = std.f32.clamp(c.tilt - Window.mouse_y() * 0.2, -89.0, 89.0)
@@ -19,6 +20,11 @@ fn Camera.fly(mut c: Camera, seconds: f32) needs { Window } {
     c.at = c.at.add(c.ahead().times((held("W") - held("S")) * step))
     c.at = c.at.add(c.right().times((held("D") - held("A")) * step))
     c.at.y += (held("E") - held("Q")) * step
+}
+
+/// The direction from the camera through a spot in its picture. The middle is 0, 0 and the edges are 1 and -1.
+fn Camera.through(c: Camera, x: f32, y: f32, shape: f32) -> V3 {
+    c.ahead().add(c.right().times(x * tan(30.0) * shape)).add(c.up().times(y * tan(30.0)))
 }
 
 /// How the picture should look.

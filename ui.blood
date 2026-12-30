@@ -1,0 +1,167 @@
+/// The buttons, numbers and words of the panels. Each one draws itself and tells you what happened to it, in
+/// the same call: `if ui.button("Save", spot) { save() }`.
+namespace gravelocke
+
+const PANEL: u32 = 0x22252B
+const EDGE: u32 = 0x16181C
+const BUTTON: u32 = 0x353A43
+const PICKED: u32 = 0x3D6B8C
+const PALE: u32 = 0xDADDE2
+const DIM: u32 = 0x8A919C
+const RED: u32 = 0xF0566A
+const GREEN: u32 = 0x6CD37A
+const BLUE: u32 = 0x5A9BFA
+const GOLD: u32 = 0xF2B950
+
+@derive(Copy)
+struct Box { x: f32, y: f32, w: f32, h: f32 }
+
+fn rect(x: f32, y: f32, w: f32, h: f32) -> Box { Box { x: x, y: y, w: w, h: h } }
+
+struct Ui {
+    out: Vec<f32>
+    x: f32
+    y: f32
+    clicked: bool
+    /// True at the moment the button is let go.
+    let_go: bool
+    /// What the mouse went down on, and where. It stays that until the button is let go.
+    hot: str
+    hot_x: f32
+    hot_value: f32
+    has_moved: bool
+    /// Which box you're typing in, and what's in it.
+    typing: str
+    typed: Vec<u8>
+    /// Finish typing now, wherever it is.
+    is_done: bool
+}
+
+fn new_ui() -> Ui {
+    Ui { out: [], x: 0.0, y: 0.0, clicked: false, let_go: false, hot: "", hot_x: 0.0, hot_value: 0.0, has_moved: false, typing: "", typed: [], is_done: false }
+}
+
+/// Starts a new picture.
+fn Ui.begin(mut ui: Ui) needs { Window } {
+    if ui.let_go { ui.hot = "" }
+    ui.out.clear()
+    ui.x = Window.pointer_x()
+    ui.y = Window.pointer_y()
+    ui.clicked = Window.clicked() == 1
+    ui.let_go = ui.hot != "" && Window.holding() == 0
+    ui.is_done = pressed("Return") || pressed("Tab") || held("Left Command") + held("Right Command") > 0.0
+    if ui.typing == "" { return }
+    let i: i32 = 0
+    while Window.letter(i) != 0 {
+        if ui.typed.len() < 40 { ui.typed.push((Window.letter(i) & 127).to_u8()) }
+        i += 1
+    }
+    if pressed("Backspace") && !ui.typed.is_empty() { ui.typed.truncate(ui.typed.len() - 1) }
+    if pressed("Escape") { ui.typing = "" }
+}
+
+fn Ui.is_over(ui: Ui, r: Box) -> bool { ui.x >= r.x && ui.x < r.x + r.w && ui.y >= r.y && ui.y < r.y + r.h }
+
+fn Ui.corner(mut ui: Ui, x: f32, y: f32, u: f32, v: f32, color: u32) {
+    let (red, green, blue) = ((color >> 16) & 255, (color >> 8) & 255, color & 255)
+    for n in [x, y, 0.0, u, v, red.to_f32() / 255.0, green.to_f32() / 255.0, blue.to_f32() / 255.0] { ui.out.push(n) }
+}
+
+fn Ui.box(mut ui: Ui, r: Box, color: u32) {
+    for (x, y) in [(0.0f32, 0.0f32), (1.0, 0.0), (1.0, 1.0), (0.0, 0.0), (1.0, 1.0), (0.0, 1.0)] { ui.corner(r.x + r.w * x, r.y + r.h * y, -1.0, -1.0, color) }
+}
+
+fn Ui.line(mut ui: Ui, ax: f32, ay: f32, bx: f32, by: f32, color: u32) {
+    let long = std.f32.max(std.f32.sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay)), 0.001)
+    let (dx, dy) = ((by - ay) / long, (ax - bx) / long)
+    for (x, y) in [(ax + dx, ay + dy), (bx + dx, by + dy), (bx - dx, by - dy), (ax + dx, ay + dy), (bx - dx, by - dy), (ax - dx, ay - dy)] { ui.corner(x, y, -1.0, -1.0, color) }
+}
+
+/// Every letter is 8 wide and 17 high. The font's picture has 16 letters in a row, and 8 rows.
+fn Ui.text(mut ui: Ui, words: str, x: f32, y: f32, color: u32) {
+    for i in 0..words.len() {
+        let code = words.byte(i).to_u32() & 127
+        let (column, row) = ((code % 16).to_f32(), (code / 16).to_f32())
+        for (a, b) in [(0.0f32, 0.0f32), (1.0, 0.0), (1.0, 1.0), (0.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+            ui.corner(x + (i.to_f32() + a) * 8.0, y + b * 17.0, (column + a) / 16.0, (row + b) / 8.0, color)
+        }
+    }
+}
+
+/// Words that are cut short if they don't fit.
+fn fit(words: str, width: f32) -> str {
+    let most = (std.f32.max(width, 16.0) / 8.0).to_u64()
+    if words.len() <= most { words.clone() } else { "${words[0..most - 1]}~" }
+}
+
+/// Gives true when it's clicked.
+fn Ui.button(mut ui: Ui, words: str, r: Box) -> bool {
+    let over = ui.is_over(r)
+    ui.box(r, if over { PICKED } else { BUTTON })
+    ui.text(words, r.x + (r.w - words.len().to_f32() * 8.0) / 2.0, r.y + (r.h - 17.0) / 2.0, PALE)
+    over && ui.clicked
+}
+
+/// Something you can type in. Gives the new words once you're done.
+fn Ui.typing_box(mut ui: Ui, id: str, r: Box) -> Option<str> {
+    if ui.typing != id { return .None }
+    let words = ui.typed.to_str() ?? ""
+    ui.box(r, EDGE)
+    ui.text("${words}_", r.x + 6.0, r.y + 3.0, GOLD)
+    if !ui.is_done && !(ui.clicked && !ui.is_over(r)) { return .None }
+    ui.typing = ""
+    .Some(words.trim().clone())
+}
+
+fn Ui.type_in(mut ui: Ui, id: str, words: str) {
+    ui.typing = id.clone()
+    ui.typed.clear()
+    ui.typed.push_str(words)
+}
+
+/// A box with words in it. Click to change them.
+fn Ui.words(mut ui: Ui, id: str, r: Box, words: str) -> Option<str> {
+    if ui.typing == id { return ui.typing_box(id, r) }
+    ui.box(r, if ui.is_over(r) { BUTTON } else { EDGE })
+    ui.text(fit(words, r.w - 12.0), r.x + 6.0, r.y + 3.0, PALE)
+    if ui.clicked && ui.is_over(r) { ui.type_in(id, words) }
+    .None
+}
+
+/// Rounds a number to 3 decimals, for showing.
+fn short(n: f32) -> str {
+    let r = std.f32.round(n * 1000.0) / 1000.0
+    if r == std.f32.round(r) { "${r.to_i64()}" } else { "$r" }
+}
+
+/// A number. Drag it left or right, or click it and type. `step` is how much one point of dragging adds.
+fn Ui.number(mut ui: Ui, id: str, r: Box, value: f32, step: f32, color: u32) -> f32 {
+    if ui.typing == id {
+        if ui.typing_box(id, r) is .Some(words) {
+            let n = std.num.parse_f32(words) ?? value
+            return if std.f32.is_finite(n) { std.f32.clamp(n, -100000.0, 100000.0) } else { value }
+        }
+        return value
+    }
+    let mine = ui.hot == id
+    ui.box(r, if mine || ui.hot == "" && ui.is_over(r) { BUTTON } else { EDGE })
+    ui.box(rect(r.x, r.y, 3.0, r.h), color)
+    ui.text(fit(short(value), r.w - 10.0), r.x + 8.0, r.y + 3.0, PALE)
+    if ui.clicked && ui.is_over(r) {
+        ui.hot = id.clone()
+        ui.hot_x = ui.x
+        ui.hot_value = value
+        ui.has_moved = false
+        return value
+    }
+    if !mine { return value }
+    if std.f32.abs(ui.x - ui.hot_x) > 3.0 { ui.has_moved = true }
+    if ui.has_moved {
+        // Keeps to whole steps, so you get 1.5 and not 1.4837.
+        let steps = std.f32.round(1.0 / step)
+        let n = ui.hot_value + (ui.x - ui.hot_x) * step
+        return std.f32.clamp(std.f32.round(n * steps) / steps, -100000.0, 100000.0)
+    }
+    if ui.let_go { ui.type_in(id, short(value)) }
+    value
+}
