@@ -1,0 +1,20 @@
+namespace gravelocke
+
+/// Three numbers: a place, a direction, or a colour. X is right, Y is up, and -Z is ahead, as in Godot.
+@derive(Copy, Eq)
+struct V3 { x: f32, y: f32, z: f32 }
+
+fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x: x, y: y, z: z } }
+
+fn V3.add(a: V3, b: V3) -> V3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+fn V3.times(a: V3, n: f32) -> V3 { v3(a.x * n, a.y * n, a.z * n) }
+
+/// How much two directions agree: 1 if they're the same, 0 if they're square to each other.
+fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+/// The direction that's square to both.
+fn V3.cross(a: V3, b: V3) -> V3 { v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+
+fn sin(degrees: f32) -> f32 { std.f32.sin(degrees * std.f32.PI / 180.0) }
+fn cos(degrees: f32) -> f32 { std.f32.cos(degrees * std.f32.PI / 180.0) }
+fn tan(degrees: f32) -> f32 { std.f32.tan(degrees * std.f32.PI / 180.0) }

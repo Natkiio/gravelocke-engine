@@ -1,0 +1,27 @@
+namespace gravelocke
+
+/// What window.c can do for us.
+extern service Window {
+    fn open(width: i32, height: i32) -> i32 = "window_open"
+    fn read() -> i32 = "window_read"
+    fn close() = "window_close"
+
+    /// How long the last time round the loop took.
+    fn seconds() -> f32 = "window_seconds"
+    fn mouse_x() -> f32 = "window_mouse_x"
+    fn mouse_y() -> f32 = "window_mouse_y"
+    fn held(key: [u8]) -> i32 = "window_held"
+    fn pressed(key: [u8]) -> i32 = "window_pressed"
+    fn shape() -> f32 = "window_shape"
+    fn height() -> i32 = "window_height"
+
+    fn picture(pixels: [u8], size: u32) = "window_picture"
+    fn triangles(corners: [f32]) = "window_triangles"
+    fn show(view: [f32]) = "window_show"
+}
+
+/// 1 while a key is held down, and 0 when it isn't.
+fn held(key: str) -> f32 needs { Window } { Window.held(std.bytes.of_str(key)).to_f32() }
+
+/// True once, at the moment a key goes down.
+fn pressed(key: str) -> bool needs { Window } { Window.pressed(std.bytes.of_str(key)) != 0 }

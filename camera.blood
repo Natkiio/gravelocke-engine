@@ -1,0 +1,42 @@
+namespace gravelocke
+
+/// The camera flies freely. `turn` is left and right, and `tilt` is up and down, both in degrees.
+struct Camera { at: V3, turn: f32, tilt: f32 }
+
+fn Camera.ahead(c: Camera) -> V3 { v3(-sin(c.turn) * cos(c.tilt), sin(c.tilt), -cos(c.turn) * cos(c.tilt)) }
+fn Camera.right(c: Camera) -> V3 { v3(cos(c.turn), 0.0, -sin(c.turn)) }
+fn Camera.up(c: Camera) -> V3 { c.right().cross(c.ahead()) }
+
+/// Moves with W A S D, goes down and up with Q and E, and looks around with the mouse.
+fn Camera.fly(mut c: Camera, seconds: f32) needs { Window } {
+    c.turn -= Window.mouse_x() * 0.2
+    // Stop just before straight up and down, or everything flips over.
+    c.tilt = std.f32.clamp(c.tilt - Window.mouse_y() * 0.2, -89.0, 89.0)
+
+    // Times the seconds that went by, so it's just as fast on a slow Mac.
+    let speed: f32 = if held("Left Shift") > 0.0 { 12.0 } else { 4.0 }
+    let step = speed * seconds
+    c.at = c.at.add(c.ahead().times((held("W") - held("S")) * step))
+    c.at = c.at.add(c.right().times((held("D") - held("A")) * step))
+    c.at.y += (held("E") - held("Q")) * step
+}
+
+/// How the picture should look.
+struct Look { fog: V3, fog_start: f32, fog_end: f32, is_ps1: bool }
+
+/// What the shaders need to know, as one list. It must match View in shaders.h.
+/// `shape` is the window's width divided by its height, and `lines` is how many pixels high the picture is.
+fn Camera.numbers(c: Camera, look: Look, shape: f32, lines: f32) -> Vec<f32> {
+    // How far up it can see at one metre away. The camera sees 60 degrees from top to bottom.
+    let tall = tan(30.0)
+    let out: Vec<f32> = []
+    push(mut out, c.at, 0.05)
+    push(mut out, c.right(), tall * shape)
+    push(mut out, c.up(), tall)
+    push(mut out, c.ahead(), 200.0)
+    push(mut out, look.fog, look.fog_start)
+    for n in [look.fog_end, std.f32.round(lines * shape), lines, if look.is_ps1 { 1.0 } else { 0.0 }] { out.push(n) }
+    out
+}
+
+fn push(mut out: Vec<f32>, v: V3, last: f32) { for n in [v.x, v.y, v.z, last] { out.push(n) } }

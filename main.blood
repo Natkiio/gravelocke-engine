@@ -1,40 +1,36 @@
 namespace gravelocke
 
-/// What window.c can do for us.
-extern service Window {
-    fn open(width: i32, height: i32) -> i32 = "window_open"
-    fn read() -> i32 = "window_read"
-    fn fill(red: u8, green: u8, blue: u8) = "window_fill"
-    fn triangles(corners: [f32]) = "window_triangles"
-    fn show() = "window_show"
-    fn close() = "window_close"
-}
-
-/// One triangle. Each line is a corner: where it is (x, y, z), then its colour (red, green, blue).
-/// For now, the middle of the window is 0, 0 and the edges are 1 and -1.
-const TRIANGLE: [f32; 18] = [
-    0.0, 0.6, 0.0, 1.0, 0.2, 0.2,
-    -0.5, -0.6, 0.0, 0.2, 1.0, 0.2,
-    0.5, -0.6, 0.0, 0.2, 0.4, 1.0,
-]
-
 pub fn main() -> u8 {
     provide { std.sys.Host, Window } {
         if Window.open(1280, 720) == 0 {
             std.sys.Stdio.eprintln("Could not open a window.")
             return 1
         }
+        Window.picture(make_bricks(), PICTURE)
+
+        // The world, for now: a floor and some cubes.
+        let world: Vec<f32> = []
+        add_floor(mut world, 20, v3(0.55, 0.6, 0.55))
+        for (x, y, z, size) in [(0.0f32, 1.0f32, 0.0f32, 2.0f32), (4.0, 0.5, -3.0, 1.0), (-4.0, 1.5, -5.0, 3.0), (2.5, 2.0, -11.0, 4.0), (-7.0, 1.0, -14.0, 2.0)] {
+            add_cube(mut world, v3(x, y, z), size)
+        }
+        Window.triangles(world)
+
+        let camera = Camera { at: v3(1.5, 2.2, 6.5), turn: 12.0, tilt: -10.0 }
+        let look = Look { fog: v3(0.384, 0.357, 0.416), fog_start: 4.0, fog_end: 28.0, is_ps1: true }
+
         // The game loop.
         while true {
-            // 1. Read: did anything happen?
+            // 1. Read: what did the player do?
             if Window.read() == 0 { break }
+            if pressed("P") { look.is_ps1 = !look.is_ps1 }
 
-            // 2. Update: nothing moves yet.
+            // 2. Update: move the camera.
+            camera.fly(Window.seconds())
 
-            // 3. Draw: a triangle on foggy purple-grey.
-            Window.fill(98, 91, 106)
-            Window.triangles(TRIANGLE)
-            Window.show()
+            // 3. Draw. A PS1 picture was only 240 pixels high.
+            let lines = if look.is_ps1 { 240.0 } else { Window.height().to_f32() }
+            Window.show(camera.numbers(look, Window.shape(), lines))
         }
         Window.close()
     }

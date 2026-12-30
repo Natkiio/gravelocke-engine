@@ -1,0 +1,57 @@
+namespace gravelocke
+
+/// Adds a flat side with four corners, as two triangles. `middle` is its centre. `right` and `up` go from
+/// there to its edges, seen from the front.
+fn add_side(mut out: Vec<f32>, middle: V3, right: V3, up: V3, color: V3) {
+    let corners: [(f32, f32); 6] = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+    for (x, y) in corners {
+        let p = middle.add(right.times(x)).add(up.times(y))
+        for n in [p.x, p.y, p.z, x * 0.5 + 0.5, 0.5 - y * 0.5, color.x, color.y, color.z] { out.push(n) }
+    }
+}
+
+/// Adds a cube with a different colour on each side.
+fn add_cube(mut out: Vec<f32>, middle: V3, size: f32) {
+    let h = size / 2.0
+    let (x, y, z) = (v3(h, 0.0, 0.0), v3(0.0, h, 0.0), v3(0.0, 0.0, h))
+    add_side(mut out, middle.add(z), x, y, v3(1.0, 0.45, 0.4))
+    add_side(mut out, middle.add(z.times(-1.0)), x.times(-1.0), y, v3(0.45, 0.9, 0.5))
+    add_side(mut out, middle.add(x), z.times(-1.0), y, v3(0.45, 0.6, 1.0))
+    add_side(mut out, middle.add(x.times(-1.0)), z, y, v3(1.0, 0.85, 0.4))
+    add_side(mut out, middle.add(y), x, z.times(-1.0), v3(1.0, 1.0, 1.0))
+    add_side(mut out, middle.add(y.times(-1.0)), x, z, v3(0.8, 0.5, 0.9))
+}
+
+/// Adds a floor made of tiles, each 2 metres across. Big triangles bend too much with the PS1 look.
+fn add_floor(mut out: Vec<f32>, tiles: i32, color: V3) {
+    for i in -tiles..tiles {
+        for j in -tiles..tiles {
+            add_side(mut out, v3(i.to_f32() * 2.0 + 1.0, 0.0, j.to_f32() * 2.0 + 1.0), v3(1.0, 0.0, 0.0), v3(0.0, 0.0, -1.0), color)
+        }
+    }
+}
+
+const PICTURE: u32 = 64
+
+/// Makes a texture of stone bricks, 64 pixels wide and high.
+fn make_bricks() -> Vec<u8> {
+    let out: Vec<u8> = []
+    for y in 0..PICTURE {
+        for x in 0..PICTURE {
+            // Every second row is moved along by half a brick.
+            let row = y / 16
+            let along = (x + row % 2 * 16) % 32
+            let is_gap = y % 16 == 0 || along == 0
+            let brick = (x + row % 2 * 16) % 64 / 32 + row * 2
+            let shade = if is_gap { 70 } else { 165 + brick * 37 % 40 + speckle(x, y) % 30 }
+            for n in [shade, shade, shade, 255u32] { out.push(n.to_u8()) }
+        }
+    }
+    out
+}
+
+/// A number that looks random, but is always the same for the same spot.
+fn speckle(x: u32, y: u32) -> u32 {
+    let n = x * 73 + y * 151 + 7
+    n * n % 1009 * 31 % 251
+}
