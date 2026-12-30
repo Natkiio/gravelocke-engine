@@ -97,6 +97,7 @@ fn Editor.details(mut e: Editor) needs { Window, std.sys.Fs } {
             if n.shape == SHAPES[j] { e.ui.box(rect(spot.x, spot.y + 23.0, spot.w, 2.0), GOLD) }
         }
         y += 86.0
+        y += e.texture_part(mut n, x, y, wide)
     }
     if n.kind == .Light {
         e.ui.text("Brightness", x, y, DIM)
@@ -157,8 +158,18 @@ fn Editor.script_part(mut e: Editor, mut n: Node, x: f32, y: f32, wide: f32) nee
     }
 }
 
-/// Puts the script you're dragging on node `i`.
+/// Puts the script or texture you're dragging on node `i`.
 fn Editor.attach(mut e: Editor, i: u64) {
+    if e.picked_file.ends_with(".png") {
+        e.picked = i
+        if e.scene.nodes[i].kind != .Model {
+            e.wrong("Only a Model can have a texture.")
+            return
+        }
+        e.scene.nodes[i].texture = e.picked_file.clone()
+        e.say("${e.scene.nodes[i].name} has ${e.picked_file} on it now.")
+        return
+    }
     if !e.picked_file.ends_with(".lua") { return }
     e.scene.nodes[i].script = e.picked_file.clone()
     e.picked = i

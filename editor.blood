@@ -40,6 +40,11 @@ struct Editor {
     /// How far the list of scripts to choose from has moved.
     ask_scroll: u64
     is_playing: bool
+    /// What the handles in the 3D view do, and whether they go in steps.
+    tool: Tool
+    is_snap: bool
+    drag: Drag
+    pictures: Vec<Picture>
     /// Which Bodies are in which Areas.
     touching: Vec<(u64, u64)>
     is_closed: bool
@@ -60,13 +65,16 @@ struct Editor {
 }
 
 fn open_editor(folder: str, engine: str) -> Editor needs { Window, std.sys.Fs } {
+    let zero = v3(0.0, 0.0, 0.0)
+    let nowhere = Place { at: zero, x: zero, y: zero, z: zero }
     let e = Editor {
         ui: new_ui(), camera: Camera { at: v3(3.0, 3.0, 8.0), turn: 18.0, tilt: -14.0 }
         look: Look { fog: v3(0.384, 0.357, 0.416), fog_start: 6.0, fog_end: 34.0, is_ps1: true }
-        scene: starter_scene(), mesh: Mesh { corners: [], owners: [] }, picked: 0
+        scene: starter_scene(), mesh: Mesh { corners: [], owners: [], parts: [] }, picked: 0
         folder: folder.clone(), file: "main.scene", files: files_in(folder), picked_file: "", closed: []
         saved: "", now: "", past: [], future: [], codes: [], code: 0, is_script: false, has_code_focus: false
-        said: [], ask: .Nothing, ask_scroll: 0, is_playing: false, touching: [], is_closed: false, engine: engine.clone(), app: "", waiting: ""
+        said: [], ask: .Nothing, ask_scroll: 0, is_playing: false, tool: .Move, is_snap: false
+        drag: Drag { handle: 0, size: zero, tall: 0.0, wide: 0.0, real: nowhere, ways: [zero; 3], x: 0.0, y: 0.0, along: 0.0, spot: zero }, pictures: [], touching: [], is_closed: false, engine: engine.clone(), app: "", waiting: ""
         scroll: 0, file_scroll: 0, is_file_lost: false, is_code_lost: false, age: 0, w: 1400.0, h: 860.0
     }
     e.app = (std.sys.Fs.read_text(settings_file()) ?? "").trim().clone()
@@ -317,7 +325,9 @@ fn Editor.frame(mut e: Editor, is_open: bool) needs { Lua, Window, std.sys.Fs } 
     if e.age % 60 == 0 && !e.is_playing {
         e.list_files()
         e.check_codes()
+        e.check_pictures()
     }
+    if !e.is_playing { e.take_dropped() }
     if e.is_playing { e.play_on() }
     // While it plays, or asks something, nothing else can be clicked.
     let (x, y) = (e.ui.x, e.ui.y)
@@ -328,21 +338,29 @@ fn Editor.frame(mut e: Editor, is_open: bool) needs { Lua, Window, std.sys.Fs } 
     Window.can_look(if !is_busy && !shows_script && e.ui.is_over(e.view()) { 1 } else { 0 })
     if !is_busy { e.camera.fly(Window.seconds()) }
 
-    if !e.is_playing && !shows_script { e.outlines() }
+    if !e.is_playing && !shows_script {
+        e.outlines()
+        e.draw_handles()
+        e.tool_buttons()
+    }
     if shows_script { e.code_panel(is_busy) }
     e.details()
     e.node_list()
     e.file_dock()
     e.output()
     e.toolbar()
-    if !is_busy && !shows_script { e.pick() }
+    if !is_busy && !shows_script {
+        e.drop_in_view()
+        e.use_handles()
+        e.pick()
+    }
     if !is_busy { e.shortcuts() }
     if !e.is_playing { e.notice() }
     e.dragged()
     e.ui.x = x
     e.ui.y = y
     if e.is_playing { return }
-    if e.ask == .App { e.pick_app() } else if e.ask == .Script { e.choose_script() } else if e.ask != .Nothing { e.ask_to_save() }
+    if e.ask == .App { e.pick_app() } else if e.ask == .Script || e.ask == .Texture { e.choose_file() } else if e.ask != .Nothing { e.ask_to_save() }
 }
 
 /// The name of what you're dragging, next to the mouse.
@@ -371,6 +389,9 @@ fn Editor.shortcuts(mut e: Editor) needs { Lua, Window, std.sys.Fs } {
         if pressed("Backspace") || pressed("Delete") { e.delete_picked() }
         if e.is_script { return }
         if pressed("P") { e.look.is_ps1 = !e.look.is_ps1 }
+        if pressed("W") { e.tool = .Move }
+        if pressed("E") { e.tool = .Turn }
+        if pressed("R") { e.tool = .Size }
         if pressed("F") { e.go_to_picked() }
     }
 }

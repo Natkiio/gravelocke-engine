@@ -295,3 +295,71 @@ test "Areas know who is in them, and hidden things aren't there" {
         .Err(_) => assert false
     }
 }
+
+/// A stretched, turned node with a box inside it.
+fn nested() -> Scene {
+    let s = starter_scene()
+    let outer = new_node(.Node)
+    outer.at = v3(3.0, 1.0, -2.0)
+    outer.turn = v3(0.0, 50.0, 0.0)
+    outer.size = v3(2.0, 2.0, 2.0)
+    s.nodes.push(move outer)
+    let box = new_node(.Model)
+    box.depth = 2
+    box.at = v3(1.0, 0.5, 0.0)
+    box.turn = v3(10.0, 20.0, 30.0)
+    s.nodes.push(move box)
+    s
+}
+
+test "the handles move and turn things in the world, whatever they're in" {
+    let s = nested()
+    let real = s.places()[4]
+    let to = real.at.add(v3(2.0, 0.0, 0.0))
+    s.put(4, to)
+    assert s.places()[4].at.sub(to).length() < 0.005
+    let up = v3(0.0, 1.0, 0.0)
+    s.spin(4, real, up, 40.0)
+    let new = s.places()[4]
+    assert new.x.sub(real.x.around(up, 40.0)).length() < 0.005 && new.y.sub(real.y.around(up, 40.0)).length() < 0.005
+    assert s.nodes[4].size == v3(1.0, 1.0, 1.0)
+}
+
+test "the mouse finds its spot along an arrow and on the ground" {
+    let from = v3(0.0, 2.0, 5.0)
+    // Look at a spot 3 metres along an arrow to the right.
+    let way = v3(3.0, 0.0, 0.0).sub(from)
+    let x = v3(1.0, 0.0, 0.0)
+    assert std.f32.abs((nearest_along(from, way, v3(0.0, 0.0, 0.0), x) ?? 0.0) - 3.0) < 0.001
+    assert nearest_along(from, way.unit(), from.add(way), way.unit()) is .None
+    match through_flat(from, way, v3(0.0, 0.0, 0.0), v3(0.0, 1.0, 0.0)) {
+        .Some(p) => assert close(p, v3(3.0, 0.0, 0.0))
+        .None => assert false
+    }
+    assert through_flat(from, v3(0.0, 1.0, -1.0), v3(0.0, 0.0, 0.0), v3(0.0, 1.0, 0.0)) is .None
+    assert std.f32.abs(degrees_between(v3(1.0, 0.0, 0.0), v3(0.0, 0.0, -1.0), v3(0.0, 1.0, 0.0)) - 90.0) < 0.01
+}
+
+test "textures are saved, follow their files, and split the world into parts" {
+    let s = starter_scene()
+    s.nodes[1].size = v3(2.0, 1.0, 2.0)
+    for file in ["pictures/old wall.png", "pictures/old wall.png", ""] {
+        let box = new_node(.Model)
+        box.texture = file.clone()
+        box.covers = 0.5
+        box.is_fit = true
+        s.nodes.push(move box)
+    }
+    let mesh = s.mesh()
+    assert mesh.parts.len() == 3 && mesh.parts[1].texture == "pictures/old wall.png"
+    let sum: u32 = 0
+    for p in mesh.parts { sum += p.corners }
+    assert sum.to_u64() == mesh.owners.len() * 3
+    let text = s.write()
+    match (try read_scene(text)) {
+        .Ok(t) => assert t.write() == text && t.nodes[3].is_fit && t.nodes[3].covers == 0.5
+        .Err(_) => assert false
+    }
+    assert moved_scripts(text, "pictures/", "art/").contains("  texture art/old wall.png\n")
+    assert (try read_scene(text.replace("pictures/", "../"))) is .Err(_)
+}

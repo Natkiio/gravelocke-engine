@@ -6,7 +6,8 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln("Could not open the window, or read data/font.png.")
             return 1
         }
-        Window.picture(make_bricks(), PICTURE)
+        Window.picture(BRICKS, make_bricks(), PICTURE)
+        Window.picture(MISSING, make_missing(), PICTURE)
         let engine = std.sys.Fs.read_text(std.path.join(home(), "data/engine.lua")) ?? ""
         let e = open_editor(std.path.join(home(), "demo"), engine)
 
@@ -20,7 +21,7 @@ pub fn main() -> u8 {
             let lines = if e.look.is_ps1 { 240.0 } else { v.h * Window.density() }
             let numbers = e.eye().numbers(e.look, v.w / v.h, lines)
             for n in [v.x, v.y, v.w, v.h] { numbers.push(n) }
-            Window.triangles(0, e.mesh.corners)
+            e.send_world()
             Window.triangles(1, e.ui.out)
             Window.show(numbers)
         }

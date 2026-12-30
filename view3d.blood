@@ -71,16 +71,12 @@ fn Editor.outlines(mut e: Editor) {
             e.line(p.at, a, GOLD)
         }
     }
-    // Its own right, up and back.
-    e.line(p.at, p.at.add(p.x.unit()), RED)
-    e.line(p.at, p.at.add(p.y.unit()), GREEN)
-    e.line(p.at, p.at.add(p.z.unit()), BLUE)
 }
 
 /// Picks whatever you click on in the 3D view.
 fn Editor.pick(mut e: Editor) {
     let v = e.view()
-    if !e.ui.clicked || !e.ui.is_over(v) { return }
+    if !e.ui.clicked || !e.ui.is_over(v) || e.ui.hot != "" { return }
     let places = e.scene.places()
     for i in 0..places.len() {
         let kind = e.scene.nodes[i].kind
@@ -92,6 +88,11 @@ fn Editor.pick(mut e: Editor) {
             }
         }
     }
-    let (x, y) = ((e.ui.x - v.x) / v.w * 2.0 - 1.0, 1.0 - (e.ui.y - v.y) / v.h * 2.0)
-    e.picked = e.mesh.hit(e.camera.at, e.camera.through(x, y, v.w / v.h)) ?? 0
+    e.picked = e.mesh.hit(e.camera.at, e.mouse_way()) ?? 0
+}
+
+/// Puts a script or texture on whatever you let go of it over.
+fn Editor.drop_in_view(mut e: Editor) {
+    if !e.ui.let_go || e.ui.hot != "file" || !e.ui.is_over(e.view()) { return }
+    if e.mesh.hit(e.camera.at, e.mouse_way()) is .Some(i) { e.attach(i) }
 }

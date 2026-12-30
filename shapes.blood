@@ -6,7 +6,15 @@ struct Mesh {
     corners: Vec<f32>
     /// Which node each triangle belongs to, so we know what you clicked on.
     owners: Vec<u32>
+    /// Which texture goes on which corners: so many for the first part, then so many for the next.
+    parts: Vec<Part>
 }
+
+struct Part { texture: str, corners: u32 }
+
+/// How a texture lies on a side: how many metres it covers, or once over the whole side.
+@derive(Copy)
+struct Cover { metres: f32, is_fit: bool }
 
 @derive(Copy)
 struct Lamp { at: V3, color: V3, reach: f32 }
@@ -30,7 +38,7 @@ fn light_at(lamps: [Lamp], at: V3, front: V3) -> V3 {
 
 /// Makes one big list of triangles out of all the models.
 fn Scene.mesh(s: Scene) -> Mesh {
-    let out = Mesh { corners: [], owners: [] }
+    let out = Mesh { corners: [], owners: [], parts: [] }
     let (places, shown) = (s.places(), s.shown())
     let lamps: Vec<Lamp> = []
     for i in 0..s.nodes.len() {
@@ -39,10 +47,15 @@ fn Scene.mesh(s: Scene) -> Mesh {
     }
     for i in 0..s.nodes.len() {
         if s.nodes[i].kind != .Model || !shown[i] { continue }
+        let before = out.owners.len()
+        let cover = Cover { metres: std.f32.max(s.nodes[i].covers, 0.05), is_fit: s.nodes[i].is_fit }
         for (a, b, c, d) in shape_sides(s.nodes[i].shape) {
             let p = places[i]
-            out.add_side((p.spot(a), p.spot(b), p.spot(c), p.spot(d)), s.nodes[i].color.times(1.0 / 255.0), lamps, i.to_u32())
+            out.add_side((p.spot(a), p.spot(b), p.spot(c), p.spot(d)), s.nodes[i].color.times(1.0 / 255.0), cover, lamps, i.to_u32())
         }
+        let count = ((out.owners.len() - before) * 3).to_u32()
+        let last = out.parts.len()
+        if last > 0 && out.parts[last - 1].texture == s.nodes[i].texture { out.parts[last - 1].corners += count } else { out.parts.push(Part { texture: s.nodes[i].texture.clone(), corners: count }) }
     }
     out
 }
@@ -82,7 +95,7 @@ fn shape_sides(shape: str) -> Vec<(V3, V3, V3, V3)> {
 
 /// Adds one side, cut into pieces about 1 metre big. Big pieces bend too much with the PS1 look, and light
 /// needs corners to fall on.
-fn Mesh.add_side(mut m: Mesh, side: (V3, V3, V3, V3), color: V3, lamps: [Lamp], owner: u32) {
+fn Mesh.add_side(mut m: Mesh, side: (V3, V3, V3, V3), color: V3, cover: Cover, lamps: [Lamp], owner: u32) {
     let (a, b, c, d) = side
     let (wide, high) = (b.sub(a).length(), d.sub(a).length())
     let front = b.sub(a).cross(d.sub(a)).unit()
@@ -95,8 +108,9 @@ fn Mesh.add_side(mut m: Mesh, side: (V3, V3, V3, V3), color: V3, lamps: [Lamp], 
                 let low = a.add(b.sub(a).times(u))
                 let p = low.add(d.add(c.sub(d).times(u)).sub(low).times(v))
                 let light = light_at(lamps, p, front)
-                // One texture covers 2 metres.
-                for n in [p.x, p.y, p.z, u * wide / 2.0, -v * high / 2.0, color.x * light.x, color.y * light.y, color.z * light.z] { m.corners.push(n) }
+                // Stay just inside the edges, or a bit of the other side shows.
+                let (tu, tv) = if cover.is_fit { (0.002 + u * 0.996, -0.002 - v * 0.996) } else { (u * wide / cover.metres, -v * high / cover.metres) }
+                for n in [p.x, p.y, p.z, tu, tv, color.x * light.x, color.y * light.y, color.z * light.z] { m.corners.push(n) }
             }
             m.owners.push(owner)
             m.owners.push(owner)

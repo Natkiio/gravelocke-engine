@@ -32,6 +32,11 @@ struct Node {
     color: V3
     /// Only for a Model.
     shape: str
+    /// The PNG file on it, or nothing for our own bricks. It covers this many metres and then starts again, or it
+    /// fits each side once.
+    texture: str
+    covers: f32
+    is_fit: bool
     /// Only for a Light: how bright it is, and how many metres it reaches.
     power: f32
     reach: f32
@@ -52,6 +57,7 @@ struct Node {
 fn Node.tidy(mut n: Node) {
     n.size = v3(std.f32.max(n.size.x, 0.01), std.f32.max(n.size.y, 0.01), std.f32.max(n.size.z, 0.01))
     n.color = v3(std.f32.clamp(n.color.x, 0.0, 255.0), std.f32.clamp(n.color.y, 0.0, 255.0), std.f32.clamp(n.color.z, 0.0, 255.0))
+    n.covers = std.f32.clamp(n.covers, 0.05, 1000.0)
     n.power = std.f32.max(n.power, 0.0)
     n.reach = std.f32.max(n.reach, 0.1)
     n.wide = std.f32.clamp(n.wide, 0.1, 10.0)
@@ -62,7 +68,7 @@ fn new_node(kind: Kind) -> Node {
     let size = if kind == .Area { v3(2.0, 2.0, 2.0) } else { v3(1.0, 1.0, 1.0) }
     Node {
         kind: kind, name: kind.name(), depth: 1, at: v3(0.0, 0.0, 0.0), turn: v3(0.0, 0.0, 0.0), size: size
-        color: v3(255.0, 255.0, 255.0), shape: "cube", power: 1.0, reach: 8.0
+        color: v3(255.0, 255.0, 255.0), shape: "cube", texture: "", covers: 2.0, is_fit: false, power: 1.0, reach: 8.0
         tall: 1.8, wide: 0.6, velocity: v3(0.0, 0.0, 0.0), on_ground: false, is_solid: true, is_visible: true, script: ""
     }
 }
@@ -153,6 +159,9 @@ fn Scene.write(s: Scene) -> str {
         out.push("\n${n.kind.name()} ${n.depth} ${n.name}\n")
         for (word, v) in [("at", n.at), ("turn", n.turn), ("size", n.size), ("color", n.color)] { out.push("  $word ${v.x} ${v.y} ${v.z}\n") }
         if n.kind == .Model { out.push("  shape ${n.shape}\n") }
+        if n.kind == .Model && !n.texture.is_empty() { out.push("  texture ${n.texture}\n") }
+        if n.kind == .Model && n.covers != 2.0 { out.push("  covers ${n.covers}\n") }
+        if n.kind == .Model && n.is_fit { out.push("  fit yes\n") }
         if n.kind == .Light { out.push("  power ${n.power}\n  reach ${n.reach}\n") }
         if n.kind == .Body { out.push("  tall ${n.tall}\n  wide ${n.wide}\n") }
         if n.kind == .Model && !n.is_solid { out.push("  solid no\n") }
@@ -200,16 +209,16 @@ fn read_scene(text: str) -> Scene fails { BadScene } {
             s.nodes[last].shape = words[1].clone()
             continue
         }
-        if words[0] == "solid" || words[0] == "visible" {
+        if words[0] == "solid" || words[0] == "visible" || words[0] == "fit" {
             if words[1] != "yes" && words[1] != "no" { fail bad }
-            if words[0] == "solid" { s.nodes[last].is_solid = words[1] == "yes" } else { s.nodes[last].is_visible = words[1] == "yes" }
+            if words[0] == "solid" { s.nodes[last].is_solid = words[1] == "yes" } else if words[0] == "fit" { s.nodes[last].is_fit = words[1] == "yes" } else { s.nodes[last].is_visible = words[1] == "yes" }
             continue
         }
-        if words[0] == "script" {
-            let file = line["script ".len()..line.len()].clone()
-            // Scripts have to be inside the project.
+        if words[0] == "script" || words[0] == "texture" {
+            let file = line[words[0].len() + 1..line.len()].clone()
+            // Files have to be inside the project.
             if file.starts_with("/") || file.contains("..") { fail bad }
-            s.nodes[last].script = file
+            if words[0] == "script" { s.nodes[last].script = file } else { s.nodes[last].texture = file }
             continue
         }
         let numbers: Vec<f32> = []
@@ -218,7 +227,7 @@ fn read_scene(text: str) -> Scene fails { BadScene } {
             if !std.f32.is_finite(x) { fail bad }
             numbers.push(x)
         }
-        if words[0] == "power" { s.nodes[last].power = numbers[0] } else if words[0] == "reach" { s.nodes[last].reach = numbers[0] } else if words[0] == "tall" { s.nodes[last].tall = numbers[0] } else if words[0] == "wide" { s.nodes[last].wide = numbers[0] } else {
+        if words[0] == "power" { s.nodes[last].power = numbers[0] } else if words[0] == "reach" { s.nodes[last].reach = numbers[0] } else if words[0] == "covers" { s.nodes[last].covers = numbers[0] } else if words[0] == "tall" { s.nodes[last].tall = numbers[0] } else if words[0] == "wide" { s.nodes[last].wide = numbers[0] } else {
             if numbers.len() != 3 { fail bad }
             let v = v3(numbers[0], numbers[1], numbers[2])
             if words[0] == "at" { s.nodes[last].at = v } else if words[0] == "turn" { s.nodes[last].turn = v } else if words[0] == "size" { s.nodes[last].size = v } else if words[0] == "color" { s.nodes[last].color = v } else { fail bad }

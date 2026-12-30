@@ -46,7 +46,17 @@ extern service Window {
     fn reveal(path: [u8]) = "window_reveal"
 
     fn font() -> i32 = "window_font"
-    fn picture(pixels: [u8], size: u32) = "window_picture"
+    fn picture(slot: u32, pixels: [u8], size: u32) = "window_picture"
+    /// Reads a PNG into a slot, or into a free one if that's 0. Gives the slot, or 0 if it couldn't.
+    fn load_picture(path: [u8], slot: u32) -> u32 = "window_load_picture"
+    fn drop_picture(slot: u32) = "window_drop_picture"
+    /// The next corners of the 3D world get this texture.
+    fn part(slot: u32, corners: u32) = "window_part"
+    /// When a file was last changed, or 0 if it isn't there.
+    fn file_time(path: [u8]) -> u64 = "window_file_time"
+    /// The files that were dropped on the window, one on each line.
+    fn dropped(mut out: [u8]) -> u64 = "window_dropped"
+    fn copy_file(from: [u8], to: [u8]) -> i32 = "window_copy_file"
     /// List 0 is the 3D world, and list 1 is the panels.
     fn triangles(list: u32, corners: [f32]) = "window_triangles"
     fn show(view: [f32]) = "window_show"

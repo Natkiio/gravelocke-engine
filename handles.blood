@@ -1,0 +1,275 @@
+/// The arrows, rings and squares that you drag in the 3D view to move, turn and resize the picked node.
+namespace gravelocke
+
+@derive(Copy, Eq)
+enum Tool { Move, Turn, Size }
+
+const TOOLS: [Tool; 3] = [.Move, .Turn, .Size]
+
+/// How long the arrows are in the window, however far away the node is.
+const ARM: f32 = 90.0
+
+/// What you're dragging, and how everything was when you started.
+@derive(Copy)
+struct Drag {
+    /// 0, 1 and 2 are the X, Y and Z handles. 3 is the square in the middle.
+    handle: u64
+    /// The node's own numbers.
+    size: V3
+    tall: f32
+    wide: f32
+    /// Where it was in the world, and which way each handle points.
+    real: Place
+    ways: [V3; 3]
+    /// Where the mouse was: in the window, how far along the arrow, and on the ground or the ring.
+    x: f32
+    y: f32
+    along: f32
+    spot: V3
+}
+
+/// A straight line from the camera through the mouse goes past an arrow. This is how far along the arrow the two
+/// are closest. There's no answer if the arrow points straight at you, or if that's behind you.
+fn nearest_along(from: V3, way: V3, at: V3, arrow: V3) -> Option<f32> {
+    let w = at.sub(from)
+    let (b, c) = (arrow.dot(way), way.dot(way))
+    let flat = c - b * b
+    if flat < c * 0.0005 { return .None }
+    if (way.dot(w) - b * arrow.dot(w)) / flat <= 0.0 { return .None }
+    .Some((b * way.dot(w) - c * arrow.dot(w)) / flat)
+}
+
+/// Where a straight line goes through something flat. `front` is the way that flat thing faces.
+fn through_flat(from: V3, way: V3, at: V3, front: V3) -> Option<V3> {
+    let facing = way.unit().dot(front)
+    if std.f32.abs(facing) < 0.03 { return .None }
+    let far = at.sub(from).dot(front) / way.dot(front)
+    if far <= 0.0 { return .None }
+    .Some(from.add(way.times(far)))
+}
+
+/// Turns `a` around any direction, which has to be 1 long.
+fn V3.around(a: V3, axis: V3, degrees: f32) -> V3 {
+    a.times(cos(degrees)).add(axis.cross(a).times(sin(degrees))).add(axis.times(axis.dot(a) * (1.0 - cos(degrees))))
+}
+
+/// How many degrees it is from `a` to `b`, going around `axis`.
+fn degrees_between(a: V3, b: V3, axis: V3) -> f32 { std.f32.atan2(axis.dot(a.cross(b)), a.dot(b)) * 180.0 / std.f32.PI }
+
+fn to_step(n: f32, step: f32) -> f32 { std.f32.round(n / step) * step + 0.0 }
+fn V3.to_step(v: V3, step: f32) -> V3 { v3(to_step(v.x, step), to_step(v.y, step), to_step(v.z, step)) }
+
+/// The place of the node around `i`. The top node has nothing around it.
+fn Scene.over(s: Scene, i: u64) -> Place {
+    let j = i
+    while j > 0 && s.nodes[j].depth >= s.nodes[i].depth { j -= 1 }
+    if j == i { place(v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 0.0), v3(1.0, 1.0, 1.0)) } else { s.places()[j] }
+}
+
+/// Puts a node somewhere in the world, whatever it sits in.
+fn Scene.put(mut s: Scene, i: u64, at: V3) {
+    let over = s.over(i)
+    s.nodes[i].at = over.back_along(at.sub(over.at)).to_step(0.001)
+}
+
+/// Turns a node around a direction in the world. `real` is its place before that.
+fn Scene.spin(mut s: Scene, i: u64, real: Place, axis: V3, degrees: f32) {
+    let over = s.over(i)
+    let own = Place { at: real.at, x: over.back_along(real.x.around(axis, degrees)), y: over.back_along(real.y.around(axis, degrees)), z: over.back_along(real.z.around(axis, degrees)) }
+    s.nodes[i].turn = own.turn().to_step(0.01)
+}
+
+/// The direction from the camera through the mouse.
+fn Editor.mouse_way(e: Editor) -> V3 {
+    let v = e.view()
+    e.camera.through((e.ui.x - v.x) / v.w * 2.0 - 1.0, 1.0 - (e.ui.y - v.y) / v.h * 2.0, v.w / v.h)
+}
+
+/// Whether the picked node has handles. The top node hasn't, or you'd move the whole scene by accident.
+fn Editor.has_handles(e: Editor) -> bool {
+    let kind = e.scene.nodes[e.picked].kind
+    e.picked > 0 && !(e.tool == .Size && (kind == .Light || kind == .Camera))
+}
+
+/// Which way the three handles point. Sizes go along the node's own directions, and the rest along the world's.
+fn Editor.ways(e: Editor, real: Place) -> [V3; 3] {
+    if e.tool == .Size && e.scene.nodes[e.picked].kind != .Body { return [real.x.unit(), real.y.unit(), real.z.unit()] }
+    [v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0)]
+}
+
+/// How many metres long the handles are, to look the same size from anywhere.
+fn Editor.arm(e: Editor, at: V3) -> f32 { ARM * at.sub(e.camera.at).dot(e.camera.ahead()) * tan(30.0) / (e.view().h / 2.0) }
+
+/// A spot on one of the rings, if it's on the near side.
+fn Editor.ring_spot(e: Editor, at: V3, way: V3, degrees: f32) -> Option<V3> {
+    let side = (if std.f32.abs(way.y) > 0.9 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 1.0, 0.0) }).around(way, degrees)
+    let is_near = side.dot(at.sub(e.camera.at).unit()) < 0.08
+    if is_near { .Some(at.add(side.times(e.arm(at)))) } else { .None }
+}
+
+/// How far the mouse is from a line in the window.
+fn Ui.far_from(ui: Ui, a: (f32, f32), b: (f32, f32)) -> f32 {
+    let ((ax, ay), (bx, by)) = (a, b)
+    let (dx, dy) = (bx - ax, by - ay)
+    let part = std.f32.clamp(((ui.x - ax) * dx + (ui.y - ay) * dy) / std.f32.max(dx * dx + dy * dy, 0.001), 0.0, 1.0)
+    let (x, y) = (ui.x - ax - dx * part, ui.y - ay - dy * part)
+    std.f32.sqrt(x * x + y * y)
+}
+
+/// The handle that the mouse is on.
+fn Editor.handle_at_mouse(e: Editor) -> Option<u64> {
+    if !e.has_handles() || !e.ui.is_over(e.view()) || e.ui.is_over(e.tool_box()) { return .None }
+    let real = e.scene.places()[e.picked]
+    if e.on_screen(real.at) is .Some(middle) {
+        let ways = e.ways(real)
+        if e.tool != .Turn && e.ui.far_from(middle, middle) < 11.0 { return .Some(3) }
+        let best: Option<u64> = .None
+        let nearest: f32 = 8.0
+        for i in 0..3u64 {
+            if e.tool == .Turn {
+                for j in 0..36 {
+                    if e.ring_spot(real.at, ways[i], j.to_f32() * 10.0) is .Some(a) { if e.ring_spot(real.at, ways[i], j.to_f32() * 10.0 + 10.0) is .Some(b) {
+                        if e.on_screen(a) is .Some(p) { if e.on_screen(b) is .Some(q) {
+                            let far = e.ui.far_from(p, q)
+                            if far < nearest {
+                                nearest = far
+                                best = .Some(i)
+                            }
+                        } }
+                    } }
+                }
+                continue
+            }
+            if e.on_screen(real.at.add(ways[i].times(e.arm(real.at)))) is .Some(tip) {
+                let far = e.ui.far_from(middle, tip)
+                if far < nearest {
+                    nearest = far
+                    best = .Some(i)
+                }
+            }
+        }
+        return best
+    }
+    .None
+}
+
+fn Editor.draw_handles(mut e: Editor) {
+    if !e.has_handles() { return }
+    let real = e.scene.places()[e.picked]
+    let lit: Option<u64> = if e.ui.hot == "handle" { Option.Some(e.drag.handle) } else { e.handle_at_mouse() }
+    let ways = if e.ui.hot == "handle" { e.drag.ways } else { e.ways(real) }
+    let colors = [RED, GREEN, BLUE]
+    if e.on_screen(real.at) is .Some((x, y)) {
+        for i in 0..3u64 {
+            let is_lit = if lit is .Some(l) { l == i } else { false }
+            let color = if is_lit { GOLD } else { colors[i] }
+            if e.tool == .Turn {
+                for j in 0..36 {
+                    if e.ring_spot(real.at, ways[i], j.to_f32() * 10.0) is .Some(a) { if e.ring_spot(real.at, ways[i], j.to_f32() * 10.0 + 10.0) is .Some(b) { e.line(a, b, color) } }
+                }
+                continue
+            }
+            if e.on_screen(real.at.add(ways[i].times(e.arm(real.at)))) is .Some((tx, ty)) {
+                e.ui.line(x, y, tx, ty, color)
+                if e.tool == .Size { e.ui.box(rect(tx - 6.0, ty - 6.0, 12.0, 12.0), color) } else { e.ui.arrow_head(x, y, tx, ty, color) }
+            }
+        }
+        if e.tool != .Turn {
+            let is_lit = if lit is .Some(l) { l == 3 } else { false }
+            e.ui.box(rect(x - 8.0, y - 8.0, 16.0, 16.0), EDGE)
+            e.ui.box(rect(x - 6.0, y - 6.0, 12.0, 12.0), if is_lit { GOLD } else { PALE })
+        }
+    }
+}
+
+/// Starts a drag when you click a handle, and carries on with it until you let go.
+fn Editor.use_handles(mut e: Editor) needs { Window } {
+    let (from, way) = (e.camera.at, e.mouse_way())
+    if e.ui.clicked && e.ui.hot == "" {
+        if e.handle_at_mouse() is .Some(handle) {
+            let real = e.scene.places()[e.picked]
+            let ways = e.ways(real)
+            let n = e.scene.nodes[e.picked]
+            let along: f32 = 0.0
+            let spot = real.at
+            if handle < 3 && e.tool != .Turn { along = nearest_along(from, way, real.at, ways[handle]) ?? e.arm(real.at) }
+            if handle == 3 { spot = through_flat(from, way, real.at, v3(0.0, 1.0, 0.0)) ?? real.at }
+            if e.tool == .Turn { spot = through_flat(from, way, real.at, ways[handle]) ?? real.at }
+            e.drag = Drag { handle: handle, size: n.size, tall: n.tall, wide: n.wide, real: real, ways: ways, x: e.ui.x, y: e.ui.y, along: along, spot: spot }
+            e.ui.hot = "handle"
+        }
+        return
+    }
+    // A click that doesn't move the mouse shouldn't change anything.
+    if e.ui.hot != "handle" || e.ui.x == e.drag.x && e.ui.y == e.drag.y { return }
+    let d = e.drag
+    // Holding Command turns snapping on for a moment, or off if it was on.
+    let is_snap = e.is_snap != (held("Left Command") + held("Right Command") > 0.0)
+    let i = e.picked
+    if e.tool == .Move {
+        let at = d.real.at
+        if d.handle == 3 {
+            // The middle one slides over the ground. Near the horizon it would fly off, so stop there.
+            if through_flat(from, way, d.real.at, v3(0.0, 1.0, 0.0)) is .Some(p) { if p.sub(from).length() < 80.0 { at = at.add(p.sub(d.spot)) } else { return } } else { return }
+            if is_snap { at = v3(to_step(at.x, 0.25), at.y, to_step(at.z, 0.25)) }
+        } else {
+            if nearest_along(from, way, d.real.at, d.ways[d.handle]) is .Some(t) { at = at.add(d.ways[d.handle].times(std.f32.clamp(t - d.along, -80.0, 80.0))) } else { return }
+            if is_snap {
+                if d.handle == 0 { at.x = to_step(at.x, 0.25) } else if d.handle == 1 { at.y = to_step(at.y, 0.25) } else { at.z = to_step(at.z, 0.25) }
+            }
+        }
+        e.scene.put(i, at)
+        return
+    }
+    if e.tool == .Turn {
+        let axis = d.ways[d.handle]
+        let degrees: f32 = 0.0
+        if std.f32.abs(axis.dot(d.real.at.sub(from).unit())) > 0.2 {
+            if through_flat(from, way, d.real.at, axis) is .Some(p) { degrees = degrees_between(d.spot.sub(d.real.at), p.sub(d.real.at), axis) } else { return }
+        } else {
+            // This ring is seen from its side, so it looks like a line. Go by how far the mouse went along it.
+            let along = axis.cross(d.real.at.sub(from).unit())
+            let (right, up) = (along.dot(e.camera.right()), along.dot(e.camera.up()))
+            degrees = -((e.ui.x - d.x) * right - (e.ui.y - d.y) * up) / ARM * 57.3
+        }
+        if is_snap { degrees = to_step(degrees, 15.0) }
+        e.scene.spin(i, d.real, axis, degrees)
+        return
+    }
+    // How many times bigger it gets.
+    let times: f32 = 1.0
+    if d.handle == 3 { times = std.f32.exp((e.ui.x - d.x - e.ui.y + d.y) / 150.0) } else {
+        if nearest_along(from, way, d.real.at, d.ways[d.handle]) is .Some(t) { times = std.f32.clamp(t / std.f32.max(d.along, 0.001), 0.01, 100.0) } else { return }
+    }
+    let step: f32 = if is_snap { 0.25 } else { 0.01 }
+    let (all, h) = (d.handle == 3, d.handle)
+    if e.scene.nodes[i].kind == .Body {
+        // A Body has a height and a width.
+        if all || h == 1 { e.scene.nodes[i].tall = std.f32.max(to_step(d.tall * times, step), step) }
+        if all || h != 1 { e.scene.nodes[i].wide = std.f32.max(to_step(d.wide * times, step), step) }
+    } else {
+        if all || h == 0 { e.scene.nodes[i].size.x = std.f32.max(to_step(d.size.x * times, step), step) }
+        if all || h == 1 { e.scene.nodes[i].size.y = std.f32.max(to_step(d.size.y * times, step), step) }
+        if all || h == 2 { e.scene.nodes[i].size.z = std.f32.max(to_step(d.size.z * times, step), step) }
+    }
+    e.scene.nodes[i].tidy()
+}
+
+/// Where the buttons for the tools are, at the top left of the 3D view.
+fn Editor.tool_box(e: Editor) -> Box { rect(LEFT + 6.0, TOP + 6.0, 374.0, 32.0) }
+
+fn Editor.tool_buttons(mut e: Editor) {
+    let r = e.tool_box()
+    e.ui.box(r, PANEL)
+    let names = ["Move (W)", "Turn (E)", "Size (R)"]
+    for i in 0..3u64 {
+        let spot = rect(r.x + 3.0 + i.to_f32() * 86.0, r.y + 3.0, 83.0, 26.0)
+        if e.ui.button(names[i], spot) { e.tool = TOOLS[i] }
+        if e.tool == TOOLS[i] { e.ui.box(rect(spot.x, spot.y + 24.0, spot.w, 2.0), GOLD) }
+    }
+    let spot = rect(r.x + 261.0, r.y + 3.0, 110.0, 26.0)
+    if e.ui.button(if e.is_snap { "Snap: on" } else { "Snap: off" }, spot) { e.is_snap = !e.is_snap }
+    if e.is_snap { e.ui.box(rect(spot.x, spot.y + 24.0, spot.w, 2.0), GOLD) }
+    // Don't pick what's behind the buttons.
+    if e.ui.clicked && e.ui.is_over(r) { e.ui.hot = "tool" }
+}

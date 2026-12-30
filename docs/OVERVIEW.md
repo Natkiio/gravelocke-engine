@@ -35,6 +35,8 @@ We're rebuilding from nothing, and these work:
 - Lua scripts, and a Play button
 - An editor laid out like Godot, with a file manager and a code editor
 - Bodies that walk, jump and are stopped by solid things, and Areas that notice them
+- Handles for moving, turning and resizing things in the 3D view
+- Your own textures, from PNG files
 
 Still to come before the steps below: Blender models, and moving things by dragging them in the 3D view.
 

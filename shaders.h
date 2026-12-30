@@ -52,7 +52,10 @@ vertex Out corner_shader(Corner in [[stage_in]], constant View &v [[buffer(0)]])
 // Runs once for each pixel, and says what colour it is.
 fragment float4 pixel_shader(Out in [[stage_in]], constant View &v [[buffer(0)]], texture2d<float> picture [[texture(0)]], sampler reader [[sampler(0)]]) {
     bool ps1 = v.more.w > 0.5;
-    float3 color = picture.sample(reader, ps1 ? in.bent_spot : in.spot).rgb * in.color;
+    float4 paint = picture.sample(reader, ps1 ? in.bent_spot : in.spot);
+    // See-through parts of a texture are holes, for things like fences and leaves.
+    if (paint.a < 0.5) discard_fragment();
+    float3 color = paint.rgb * in.color;
     color = mix(color, v.fog.rgb, in.fog);
     if (ps1) {
         // The PS1 had 32 levels of each colour. It hid the steps between them with this pattern.

@@ -17,10 +17,15 @@ static struct {
     SDL_GPUBuffer *corners;         // Corners, in the graphics card's own memory.
     SDL_GPUTransferBuffer *carrier; // Carries them there from ours.
     uint32_t count;
-    SDL_GPUTexture *picture; // The world's texture, or the font.
     SDL_GPUSampler *reader;  // How to read it: sharp squares for the world, smooth for the font.
     bool is_new;             // Whether there are corners that still have to be sent.
 } lists[2];
+// The textures. The world's parts say which of these they use, and the last one is the font.
+#define SLOTS 256
+#define FONT SLOTS
+static SDL_GPUTexture *pictures[SLOTS + 1];
+static struct { uint32_t slot, count; } *parts;
+static uint32_t part_count, part_room;
 static SDL_GPUTexture *canvas;  // We draw here first, then stretch it over the window.
 static SDL_GPUTexture *depth;   // How far away each pixel of the canvas is, so near things hide far ones.
 static uint32_t canvas_width, canvas_height;
@@ -31,6 +36,7 @@ static int clicks; // 1 when the button goes down, or 2 for a double click.
 static bool can_look, looking, playing;
 static uint32_t presses[64]; // What was typed, in order. code.blood says how to read them.
 static int press_count;
+static char dropped[16384]; // Files that were dropped on the window, one on each line.
 static bool pressed[SDL_SCANCODE_COUNT];
 
 static SDL_GPUShader *shader(const char *name, SDL_GPUShaderStage stage, uint32_t views, uint32_t pictures) {
@@ -133,6 +139,10 @@ int32_t window_read(void) {
             size_t n = SDL_strlen(event.text.text);
             if (press_count + n <= 64) for (size_t i = 0; i < n; i++) presses[press_count++] = (uint8_t)event.text.text[i];
         }
+        if (event.type == SDL_EVENT_DROP_FILE && SDL_strlen(dropped) + SDL_strlen(event.drop.data) + 2 < sizeof dropped) {
+            SDL_strlcat(dropped, event.drop.data, sizeof dropped);
+            SDL_strlcat(dropped, "\n", sizeof dropped);
+        }
         if (event.type == SDL_EVENT_MOUSE_WHEEL) wheel += event.wheel.y;
         if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
             // The right button looks around, and so does the left with Option, for trackpads. The pointer
@@ -215,22 +225,72 @@ int32_t window_held(const uint8_t *name, size_t length) { return SDL_GetKeyboard
 int32_t window_pressed(const uint8_t *name, size_t length) { return pressed[key(name, length)]; }
 
 // Sends a texture to the graphics card.
-static void set_picture(int list, const void *pixels, uint32_t width, uint32_t height) {
+static bool set_picture(uint32_t slot, const void *pixels, uint32_t width, uint32_t height) {
     uint32_t size = width * height * 4;
-    lists[list].picture = new_texture(width, height, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER);
+    SDL_GPUTexture *new = new_texture(width, height, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER);
+    if (!new) return false;
+    SDL_ReleaseGPUTexture(card, pictures[slot]);
+    pictures[slot] = new;
     SDL_GPUTransferBuffer *box = SDL_CreateGPUTransferBuffer(card, &(SDL_GPUTransferBufferCreateInfo){.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = size});
     SDL_memcpy(SDL_MapGPUTransferBuffer(card, box, false), pixels, size);
     SDL_UnmapGPUTransferBuffer(card, box);
     SDL_GPUCommandBuffer *jobs = SDL_AcquireGPUCommandBuffer(card);
     SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(jobs);
-    SDL_UploadToGPUTexture(copy, &(SDL_GPUTextureTransferInfo){.transfer_buffer = box}, &(SDL_GPUTextureRegion){.texture = lists[list].picture, .w = width, .h = height, .d = 1}, false);
+    SDL_UploadToGPUTexture(copy, &(SDL_GPUTextureTransferInfo){.transfer_buffer = box}, &(SDL_GPUTextureRegion){.texture = new, .w = width, .h = height, .d = 1}, false);
     SDL_EndGPUCopyPass(copy);
     SDL_SubmitGPUCommandBuffer(jobs);
     SDL_ReleaseGPUTransferBuffer(card, box);
+    return true;
 }
 
-// The world's texture. Each pixel is red, green, blue and 255.
-void window_picture(const uint8_t *pixels, size_t count, uint32_t size) { if (count == (size_t)size * size * 4) set_picture(0, pixels, size, size); }
+// Fills a slot with a texture we made ourselves. Each pixel is red, green, blue and 255.
+void window_picture(uint32_t slot, const uint8_t *pixels, size_t count, uint32_t size) {
+    if (slot < SLOTS && count == (size_t)size * size * 4) set_picture(slot, pixels, size, size);
+}
+
+// Reads a PNG into a slot, or into a free one if that's 0. Gives the slot, or 0 if it couldn't.
+uint32_t window_load_picture(const uint8_t *path, size_t length, uint32_t slot) {
+    if (slot >= SLOTS) return 0;
+    for (uint32_t i = 2; i < SLOTS && !slot; i++) if (!pictures[i]) slot = i;
+    if (!slot) return 0;
+    char *name = NULL;
+    SDL_asprintf(&name, "%.*s", (int)length, (const char *)path);
+    SDL_Surface *file = SDL_LoadSurface(name), *image = file ? SDL_ConvertSurface(file, SDL_PIXELFORMAT_RGBA32) : NULL;
+    SDL_free(name);
+    SDL_DestroySurface(file);
+    // The PS1's biggest texture was 256 pixels. Halving a big one a few times keeps more of it than one big jump.
+    while (image && (image->w > 256 || image->h > 256)) {
+        float by = SDL_max(256.0f / SDL_max(image->w, image->h), 0.5f);
+        SDL_Surface *small = SDL_ScaleSurface(image, SDL_max((int)(image->w * by), 1), SDL_max((int)(image->h * by), 1), SDL_SCALEMODE_LINEAR);
+        SDL_DestroySurface(image);
+        image = small;
+    }
+    if (image && image->pitch != image->w * 4) {
+        SDL_DestroySurface(image);
+        image = NULL;
+    }
+    bool done = image && set_picture(slot, image->pixels, (uint32_t)image->w, (uint32_t)image->h);
+    SDL_DestroySurface(image);
+    return done ? slot : 0;
+}
+
+void window_drop_picture(uint32_t slot) {
+    if (slot < 2 || slot >= SLOTS) return;
+    SDL_ReleaseGPUTexture(card, pictures[slot]);
+    pictures[slot] = NULL;
+}
+
+// Says which texture the next corners of the world get.
+void window_part(uint32_t slot, uint32_t count) {
+    if (part_count == part_room) {
+        void *more = SDL_realloc(parts, (part_room * 2 + 64) * sizeof *parts);
+        if (!more) return;
+        parts = more;
+        part_room = part_room * 2 + 64;
+    }
+    parts[part_count].slot = slot < SLOTS && pictures[slot] ? slot : 0;
+    parts[part_count++].count = count;
+}
 
 // The font sits next to the program, in the data folder. Gives 1 if it could be read.
 int32_t window_font(void) {
@@ -239,7 +299,7 @@ int32_t window_font(void) {
     SDL_Surface *file = SDL_LoadSurface(path), *font = file ? SDL_ConvertSurface(file, SDL_PIXELFORMAT_RGBA32) : NULL;
     SDL_free(path);
     if (!font || font->pitch != font->w * 4) return 0;
-    set_picture(1, font->pixels, font->w, font->h);
+    set_picture(FONT, font->pixels, font->w, font->h);
     SDL_DestroySurface(file);
     SDL_DestroySurface(font);
     return 1;
@@ -307,7 +367,32 @@ size_t window_files(const uint8_t *folder, size_t length, uint8_t *out, size_t r
     return used;
 }
 
+// When a file was last changed, or 0 if it isn't there.
+uint64_t window_file_time(const uint8_t *path, size_t length) {
+    char *file = text_of(path, length);
+    SDL_PathInfo info = {0};
+    bool is_there = SDL_GetPathInfo(file, &info) && info.type == SDL_PATHTYPE_FILE;
+    SDL_free(file);
+    return is_there ? (uint64_t)info.modify_time : 0;
+}
+
+// The files that were dropped on the window, once.
+size_t window_dropped(uint8_t *out, size_t room) {
+    size_t n = SDL_min(SDL_strlen(dropped), room);
+    SDL_memcpy(out, dropped, n);
+    dropped[0] = 0;
+    return n;
+}
+
 // These change files, and give 1 if it worked.
+int32_t window_copy_file(const uint8_t *from, size_t from_length, const uint8_t *to, size_t to_length) {
+    char *a = text_of(from, from_length), *b = text_of(to, to_length);
+    SDL_PathInfo info = {0};
+    bool done = SDL_GetPathInfo(a, &info) && info.type == SDL_PATHTYPE_FILE && SDL_CopyFile(a, b);
+    SDL_free(a);
+    SDL_free(b);
+    return done;
+}
 int32_t window_new_folder(const uint8_t *path, size_t length) {
     char *folder = text_of(path, length);
     bool done = SDL_CreateDirectory(folder);
@@ -362,6 +447,7 @@ void window_triangles(uint32_t list, const float *numbers, size_t count) {
     size_t size = SDL_min(count * 4, ROOM);
     lists[list].count = (uint32_t)(size / CORNER);
     lists[list].is_new = true;
+    if (list == 0) part_count = 0;
     void *box = SDL_MapGPUTransferBuffer(card, lists[list].carrier, true);
     if (box) SDL_memcpy(box, numbers, size);
     SDL_UnmapGPUTransferBuffer(card, lists[list].carrier);
@@ -381,8 +467,14 @@ static void draw_list(SDL_GPURenderPass *pass, int list) {
     if (!lists[list].count) return;
     SDL_BindGPUGraphicsPipeline(pass, lists[list].recipe);
     SDL_BindGPUVertexBuffers(pass, 0, &(SDL_GPUBufferBinding){.buffer = lists[list].corners}, 1);
-    SDL_BindGPUFragmentSamplers(pass, 0, &(SDL_GPUTextureSamplerBinding){.texture = lists[list].picture, .sampler = lists[list].reader}, 1);
-    SDL_DrawGPUPrimitives(pass, lists[list].count, 1, 0, 0);
+    // The panels only use the font. The world goes part by part, as each can have its own texture.
+    for (uint32_t i = 0, first = 0; i < (list ? 1 : part_count); i++) {
+        uint32_t count = SDL_min(list ? lists[list].count : parts[i].count, lists[list].count - first);
+        if (!count) continue;
+        SDL_BindGPUFragmentSamplers(pass, 0, &(SDL_GPUTextureSamplerBinding){.texture = pictures[list ? FONT : parts[i].slot], .sampler = lists[list].reader}, 1);
+        SDL_DrawGPUPrimitives(pass, count, 1, first, 0);
+        first += count;
+    }
 }
 
 // Draws everything and shows it, once the screen is ready for it. `view` is the View in shaders.h, and

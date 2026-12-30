@@ -90,6 +90,15 @@ fn Ui.line(mut ui: Ui, ax: f32, ay: f32, bx: f32, by: f32, color: u32) {
     for (x, y) in [(ax + dx, ay + dy), (bx + dx, by + dy), (bx - dx, by - dy), (ax + dx, ay + dy), (bx - dx, by - dy), (ax - dx, ay - dy)] { ui.corner(x, y, -1.0, -1.0, color) }
 }
 
+/// The point of an arrow that goes from a to b.
+fn Ui.arrow_head(mut ui: Ui, ax: f32, ay: f32, bx: f32, by: f32, color: u32) {
+    let long = std.f32.sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay))
+    // It points right at you.
+    if long < 4.0 { return }
+    let (dx, dy) = ((bx - ax) / long, (by - ay) / long)
+    for (along, side) in [(8.0f32, 0.0f32), (-10.0, 7.0), (-10.0, -7.0)] { ui.corner(bx + dx * along - dy * side, by + dy * along + dx * side, -1.0, -1.0, color) }
+}
+
 /// Every letter is 8 wide and 17 high. The font's picture has 16 letters in a row, and 8 rows. The first few
 /// are small pictures: 1 is a closed arrow, 2 is an open one, 4 is a cross, and 6 is a square.
 fn Ui.letter(mut ui: Ui, code: u32, x: f32, y: f32, color: u32) {

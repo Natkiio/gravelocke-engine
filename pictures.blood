@@ -1,0 +1,117 @@
+/// The textures of models: PNG files in the project.
+namespace gravelocke
+
+/// A texture that's on the graphics card. `time` is when its file was last changed.
+struct Picture { path: str, slot: u32, time: u64 }
+
+/// The first two slots are always there: our own bricks, and pink squares for a file that can't be read.
+const BRICKS: u32 = 0
+const MISSING: u32 = 1
+
+/// Bright pink and black squares, so that you can't miss it.
+fn make_missing() -> Vec<u8> {
+    let out: Vec<u8> = []
+    for y in 0..PICTURE {
+        for x in 0..PICTURE {
+            let is_pink = (x / 16 + y / 16) % 2 == 0
+            for n in [if is_pink { 255u32 } else { 20 }, 20, if is_pink { 220 } else { 20 }, 255] { out.push(n.to_u8()) }
+        }
+    }
+    out
+}
+
+/// The slot of a texture. It's read from its file the first time.
+fn Editor.slot(mut e: Editor, path: str) -> u32 needs { Window } {
+    if path.is_empty() { return BRICKS }
+    for p in e.pictures { if p.path == path { return p.slot } }
+    let file = std.bytes.of_str(e.path(path))
+    let slot = Window.load_picture(file, 0)
+    e.pictures.push(Picture { path: path.clone(), slot: if slot == 0 { MISSING } else { slot }, time: Window.file_time(file) })
+    if slot == 0 { e.wrong("Couldn't read the texture $path") }
+    if slot == 0 { MISSING } else { slot }
+}
+
+/// Sends the world to the graphics card, with the right texture for each part.
+fn Editor.send_world(mut e: Editor) needs { Window } {
+    Window.triangles(0, e.mesh.corners)
+    for i in 0..e.mesh.parts.len() {
+        let slot = e.slot(e.mesh.parts[i].texture.clone())
+        Window.part(slot, e.mesh.parts[i].corners)
+    }
+}
+
+/// Reads textures again when their files have changed, and lets go of the ones that nothing uses now.
+fn Editor.check_pictures(mut e: Editor) needs { Window } {
+    let i: u64 = 0
+    while i < e.pictures.len() {
+        let is_used = false
+        for n in e.scene.nodes { if n.kind == .Model && n.texture == e.pictures[i].path { is_used = true } }
+        let slot = e.pictures[i].slot
+        if !is_used {
+            if slot != MISSING { Window.drop_picture(slot) }
+            let _ = try e.pictures.remove(i)
+            continue
+        }
+        let file = std.bytes.of_str(e.path(e.pictures[i].path))
+        let time = Window.file_time(file)
+        if time != e.pictures[i].time {
+            e.pictures[i].time = time
+            // If it can't be read, the old one stays. The other app may still be busy writing it.
+            let new = if time == 0 { 0 } else { Window.load_picture(file, if slot == MISSING { 0 } else { slot }) }
+            if new != 0 {
+                e.pictures[i].slot = new
+                e.say("${e.pictures[i].path} has changed, so here's the new one.")
+            }
+        }
+        i += 1
+    }
+}
+
+/// Which texture is on a model, and the buttons to change that. Gives how high this part is.
+fn Editor.texture_part(mut e: Editor, mut n: Node, x: f32, y: f32, wide: f32) -> f32 needs { Window } {
+    e.ui.text("Texture", x, y, DIM)
+    let spot = rect(x, y + 19.0, wide, 25.0)
+    if e.ui.is_over(rect(x, y, wide, 76.0)) && e.ui.let_go && e.ui.hot == "file" && e.picked_file.ends_with(".png") { n.texture = e.picked_file.clone() }
+    if n.texture.is_empty() {
+        if e.ui.button("Bricks (click to choose)", spot) {
+            e.ask = .Texture
+            e.ask_scroll = 0
+        }
+    } else {
+        if !e.has_file(n.texture) { e.ui.text("this file is missing", x + 68.0, y, RED) }
+        if e.ui.button(fit(n.texture, wide - 50.0), rect(x, spot.y, wide - 40.0, 25.0)) {
+            e.ask = .Texture
+            e.ask_scroll = 0
+        }
+        if e.ui.button("x", rect(x + wide - 34.0, spot.y, 34.0, 25.0)) { n.texture = "" }
+    }
+    // Either it goes on over the whole side again and again, or once.
+    n.is_fit = e.ui.check("Fit each side", rect(x, y + 49.0, wide / 2.0 + 10.0, 23.0), n.is_fit)
+    if !n.is_fit {
+        e.ui.text("Metres", x + wide / 2.0 + 14.0, y + 52.0, DIM)
+        n.covers = e.ui.number("covers", rect(x + wide - 50.0, y + 49.0, 50.0, 23.0), n.covers, 0.05, GOLD)
+    }
+    80.0
+}
+
+/// Copies files that you dropped on the window into the project.
+fn Editor.take_dropped(mut e: Editor) needs { Window, std.sys.Fs } {
+    let out: Vec<u8> = []
+    for _ in 0..16384 { out.push(0) }
+    let n = Window.dropped(mut out)
+    if n == 0 { return }
+    out.truncate(n)
+    for from in out.into_str_lossy().lines() {
+        if from.is_empty() { continue }
+        let name = std.path.file_name(from) ?? "file"
+        let dot = name.rfind(".") ?? name.len()
+        let to = e.free_path("${folder_of(e.picked_file)}${name[0..dot]}", name[dot..name.len()].clone())
+        if Window.copy_file(std.bytes.of_str(from), std.bytes.of_str(e.path(to))) == 0 {
+            e.wrong("Couldn't copy $name. It has to be a file, not a folder.")
+            continue
+        }
+        e.list_files()
+        e.pick_file(to)
+        e.say(if to.ends_with(".png") { "Added $to. Drag it onto a Model to use it." } else { "Added $to" })
+    }
+}
