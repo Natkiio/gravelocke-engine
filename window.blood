@@ -56,6 +56,10 @@ extern service Window {
     fn file_time(path: [u8]) -> u64 = "window_file_time"
     /// The files that were dropped on the window, one on each line.
     fn dropped(mut out: [u8]) -> u64 = "window_dropped"
+    /// Starts another program, with its path and what to tell it on separate lines. Only one can run at a time.
+    fn start_job(words: [u8]) -> i32 = "window_start_job"
+    /// 0 if there's no job, 1 while it runs, and then once: 2 if it worked, or 3 if it didn't.
+    fn job() -> i32 = "window_job"
     fn copy_file(from: [u8], to: [u8]) -> i32 = "window_copy_file"
     /// List 0 is the 3D world, and list 1 is the panels.
     fn triangles(list: u32, corners: [f32]) = "window_triangles"
@@ -77,13 +81,14 @@ fn home() -> str needs { Window } {
     out.into_str_lossy()
 }
 
-/// Everything in a folder, and in the folders inside it. Folders end with /.
+/// Everything in a folder, and in the folders inside it. Folders end with /. Hidden files are left out, and so are
+/// the backups that Blender makes.
 fn files_in(folder: str) -> Vec<str> needs { Window } {
     let out: Vec<u8> = []
     for _ in 0..262144 { out.push(0) }
     let n = Window.files(std.bytes.of_str(folder), mut out)
     out.truncate(n)
     let names: Vec<str> = []
-    for name in out.into_str_lossy().lines() { if !name.is_empty() && !name.starts_with(".") && !name.contains("/.") { names.push(name.clone()) } }
+    for name in out.into_str_lossy().lines() { if !name.is_empty() && !name.ends_with(".blend1") && !name.starts_with(".") && !name.contains("/.") { names.push(name.clone()) } }
     names
 }

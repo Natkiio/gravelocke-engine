@@ -1,0 +1,231 @@
+/// Models from Blender. Blender itself turns each file into a list of triangles, in the hidden .imported folder.
+/// data/blender.py is the part that runs there. Someone who only plays the game never needs Blender.
+namespace gravelocke
+
+const BLENDER: str = "/Applications/Blender.app/Contents/MacOS/Blender"
+
+/// The kinds of files that Blender can read for us.
+const MODEL_FILES: [str; 4] = [".blend", ".glb", ".obj", ".fbx"]
+
+fn is_model_file(path: str) -> bool {
+    for ending in MODEL_FILES { if path.lower().ends_with(ending) { return true } }
+    false
+}
+
+/// A model that was read from a file.
+struct Import {
+    path: str
+    /// The time of the source file that this was made from, and of the one that Blender couldn't read.
+    time: u64
+    failed: u64
+    triangles: u64
+    parts: Vec<ImportPart>
+    notes: Vec<str>
+    /// Its lowest and highest corner.
+    low: V3
+    high: V3
+}
+
+/// The corners that share a texture. Each one is 11 numbers: its place, which way it faces, its spot on the
+/// texture, and its colour.
+struct ImportPart { texture: str, numbers: Vec<f32> }
+
+/// Parts without a picture are plain white, and only have the colours of their corners.
+const UNPAINTED: str = "*plain"
+/// What a model gets if its file can't be read.
+const BROKEN: str = "*broken"
+
+fn new_import(path: str) -> Import { Import { path: path.clone(), time: 0, failed: 0, triangles: 0, parts: [], notes: [], low: v3(-0.5, 0.0, -0.5), high: v3(0.5, 1.0, 0.5) } }
+
+/// Where Blender puts what it made.
+fn made_path(path: str) -> str { ".imported/$path.model" }
+
+@derive(Copy, Eq, Show)
+struct BadModel { line: u64 }
+
+fn read_model(path: str, text: str) -> Import fails { BadModel } {
+    let out = new_import(path)
+    let at: u64 = 0
+    let (low, high) = (v3(1.0e9, 1.0e9, 1.0e9), v3(-1.0e9, -1.0e9, -1.0e9))
+    for line in text.lines() {
+        at += 1
+        let bad = BadModel { line: at }
+        if at == 1 {
+            if line != "gravelocke model 1" { fail bad }
+            continue
+        }
+        if line.is_empty() { continue }
+        let words = line.split(" ")
+        if words[0] == "triangles" { continue }
+        if words[0] == "note" {
+            out.notes.push(line["note ".len()..line.len()].clone())
+            continue
+        }
+        if words[0] == "part" {
+            let name = if line.len() > 5 { line[5..line.len()].clone() } else { "" }
+            if name.contains("/") { fail bad }
+            out.parts.push(ImportPart { texture: if name.is_empty() { UNPAINTED.clone() } else { ".imported/${outer_folder(path)}$name" }, numbers: [] })
+            continue
+        }
+        if words.len() != 11 || out.parts.is_empty() { fail bad }
+        let last = out.parts.len() - 1
+        for word in words {
+            let x = std.num.parse_f32(word) catch { std.Malformed { .. } => fail bad }
+            if !std.f32.is_finite(x) { fail bad }
+            out.parts[last].numbers.push(x)
+        }
+        let n = out.parts[last].numbers.len() - 11
+        let p = v3(out.parts[last].numbers[n], out.parts[last].numbers[n + 1], out.parts[last].numbers[n + 2])
+        low = v3(std.f32.min(low.x, p.x), std.f32.min(low.y, p.y), std.f32.min(low.z, p.z))
+        high = v3(std.f32.max(high.x, p.x), std.f32.max(high.y, p.y), std.f32.max(high.z, p.z))
+    }
+    for p in out.parts {
+        // Three corners for every triangle.
+        if p.numbers.len() % 33 != 0 { fail BadModel { line: at } }
+        out.triangles += p.numbers.len() / 33
+    }
+    if out.triangles == 0 { fail BadModel { line: at } }
+    out.low = low
+    out.high = high
+    out
+}
+
+/// Adds a model from a file to the world.
+fn Mesh.add_import(mut m: Mesh, model: Import, texture: str, p: Place, color: V3, lamps: [Lamp], owner: u32) {
+    // A stretched surface doesn't face the way you'd think. These three do it right.
+    let (nx, ny, nz) = (p.y.cross(p.z), p.z.cross(p.x), p.x.cross(p.y))
+    for i in 0..model.parts.len() {
+        let count = model.parts[i].numbers.len() / 11
+        for j in 0..count {
+            let k = j * 11
+            let at = p.spot(v3(model.parts[i].numbers[k], model.parts[i].numbers[k + 1], model.parts[i].numbers[k + 2]))
+            let front = nx.times(model.parts[i].numbers[k + 3]).add(ny.times(model.parts[i].numbers[k + 4])).add(nz.times(model.parts[i].numbers[k + 5])).unit()
+            let light = light_at(lamps, at, front)
+            let (r, g, b) = (model.parts[i].numbers[k + 8], model.parts[i].numbers[k + 9], model.parts[i].numbers[k + 10])
+            for n in [at.x, at.y, at.z, model.parts[i].numbers[k + 6], model.parts[i].numbers[k + 7], color.x * light.x * r, color.y * light.y * g, color.z * light.z * b] { m.corners.push(n) }
+        }
+        for _ in 0..count / 3 { m.owners.push(owner) }
+        m.add_part(if texture.is_empty() { model.parts[i].texture.clone() } else { texture.clone() }, count.to_u32())
+    }
+}
+
+fn Mesh.add_part(mut m: Mesh, texture: str, corners: u32) {
+    let last = m.parts.len()
+    if last > 0 && m.parts[last - 1].texture == texture { m.parts[last - 1].corners += corners } else { m.parts.push(Part { texture: texture.clone(), corners: corners }) }
+}
+
+/// Which model in the list came from this file.
+fn find_import(models: [Import], path: str) -> Option<u64> {
+    for i in 0..models.len() { if models[i].path == path { return .Some(i) } }
+    .None
+}
+
+/// The box around a node's shape, before its place stretches it.
+fn Editor.bounds(e: Editor, i: u64) -> (V3, V3) {
+    let shape = e.scene.nodes[i].shape
+    if find_import(e.models, shape) is .Some(j) { return (e.models[j].low, e.models[j].high) }
+    (v3(-0.5, 0.0, -0.5), v3(0.5, if shape == "floor" { 0.0 } else { 1.0 }, 0.5))
+}
+
+/// Reads what Blender made, if it's there. Gives false if it isn't, or if it's broken.
+fn Editor.read_import(mut e: Editor, i: u64, time: u64) -> bool needs { std.sys.Fs } {
+    let path = e.models[i].path.clone()
+    let text = std.sys.Fs.read_text(e.path(made_path(path))) ?? ""
+    match (try read_model(path, text)) {
+        .Ok(model) => {
+            let new = move model
+            new.time = time
+            let is_first = e.models[i].time == 0
+            let count = new.triangles
+            for note in new.notes { e.wrong("$path: $note") }
+            e.models[i] = move new
+            e.mesh = e.scene.mesh(e.models)
+            e.say("${if is_first { "Here's" } else { "Updated" }} $path, with $count triangles.")
+            true
+        }
+        .Err(_) => false
+    }
+}
+
+/// Reads models that the scene uses, and has Blender make the ones that are new or have changed.
+fn Editor.check_models(mut e: Editor) needs { Window, std.sys.Fs } {
+    // 2 means that Blender is done, and 3 that something went wrong.
+    let job = Window.job()
+    if job >= 2 {
+        let path = e.importing.clone()
+        e.importing = ""
+        if find_import(e.models, path) is .Some(i) {
+            let time = Window.file_time(std.bytes.of_str(e.path(made_path(path))))
+            // The file may have been there, and read, just before Blender closed.
+            let is_read = job == 2 && time != 0 && time == e.models[i].time
+            if !is_read && (job == 3 || !e.read_import(i, time)) {
+                e.models[i].failed = Window.file_time(std.bytes.of_str(e.path(path)))
+                let why = std.sys.Fs.read_text(e.path("${made_path(path)}.problem")) ?? "Blender couldn't read it."
+                e.wrong("$path: ${why.trim()}")
+                e.mesh = e.scene.mesh(e.models)
+            }
+        }
+    }
+    let wanted: Vec<str> = []
+    for n in e.scene.nodes {
+        if n.kind != .Model || !is_model_file(n.shape) { continue }
+        let is_new = true
+        for w in wanted { if w == n.shape { is_new = false } }
+        if is_new { wanted.push(n.shape.clone()) }
+    }
+    for path in wanted {
+        if find_import(e.models, path) is .None { e.models.push(new_import(path)) }
+        if find_import(e.models, path) is .Some(i) {
+            let source = Window.file_time(std.bytes.of_str(e.path(path)))
+            let made = Window.file_time(std.bytes.of_str(e.path(made_path(path))))
+            let is_fresh = made != 0 && (source == 0 || made == source)
+            if is_fresh && made != e.models[i].time && made != e.models[i].failed {
+                if e.read_import(i, made) { continue }
+            }
+            if is_fresh && made == e.models[i].time || source == e.models[i].failed && source != 0 { continue }
+            if source == 0 {
+                // Say it once.
+                if e.models[i].failed != 1 && made == 0 {
+                    e.models[i].failed = 1
+                    e.wrong("The model $path is missing.")
+                    e.mesh = e.scene.mesh(e.models)
+                }
+                continue
+            }
+            if !(std.sys.Fs.exists(BLENDER) ?? false) {
+                e.models[i].failed = source
+                // What was made before is better than nothing.
+                if made == 0 || !e.read_import(i, made) { e.wrong("Gravelocke needs Blender in your Applications folder to read $path.") }
+                e.models[i].failed = source
+                continue
+            }
+            if !e.importing.is_empty() || Window.job() == 1 { continue }
+            let script = std.path.join(home(), "data/blender.py")
+            let args = "$BLENDER\n-b\n--factory-startup\n-Y\n--python\n$script\n--\n${e.path(path)}\n${e.path(made_path(path))}"
+            if Window.start_job(std.bytes.of_str(args)) == 0 {
+                e.models[i].failed = source
+                e.wrong("Couldn't start Blender.")
+                continue
+            }
+            e.importing = path.clone()
+            e.say("Reading $path with Blender...")
+        }
+    }
+}
+
+/// "models/old_chair.blend" becomes "Old chair".
+fn nice_name(path: str) -> str {
+    let file = short_name(path)
+    let name = file[0..file.rfind(".") ?? file.len()].clone().replace("_", " ")
+    if name.is_empty() || name.byte(0) > 127 { return name }
+    "${name[0..1].upper()}${name[1..name.len()]}"
+}
+
+/// Puts a model from a file in the world.
+fn Editor.add_model(mut e: Editor, path: str, spot: V3) {
+    e.add(.Model)
+    let i = e.picked
+    e.scene.nodes[i].shape = path.clone()
+    e.scene.nodes[i].name = nice_name(path)
+    e.scene.put(i, spot)
+}

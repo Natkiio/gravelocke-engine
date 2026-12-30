@@ -30,7 +30,7 @@ struct Node {
     size: V3
     /// Red, green and blue, from 0 to 255.
     color: V3
-    /// Only for a Model.
+    /// Only for a Model: one of SHAPES, or a file from Blender.
     shape: str
     /// The PNG file on it, or nothing for our own bricks. It covers this many metres and then starts again, or it
     /// fits each side once.
@@ -158,7 +158,7 @@ fn Scene.write(s: Scene) -> str {
     for n in s.nodes {
         out.push("\n${n.kind.name()} ${n.depth} ${n.name}\n")
         for (word, v) in [("at", n.at), ("turn", n.turn), ("size", n.size), ("color", n.color)] { out.push("  $word ${v.x} ${v.y} ${v.z}\n") }
-        if n.kind == .Model { out.push("  shape ${n.shape}\n") }
+        if n.kind == .Model { out.push(if is_model_file(n.shape) { "  model ${n.shape}\n" } else { "  shape ${n.shape}\n" }) }
         if n.kind == .Model && !n.texture.is_empty() { out.push("  texture ${n.texture}\n") }
         if n.kind == .Model && n.covers != 2.0 { out.push("  covers ${n.covers}\n") }
         if n.kind == .Model && n.is_fit { out.push("  fit yes\n") }
@@ -214,11 +214,14 @@ fn read_scene(text: str) -> Scene fails { BadScene } {
             if words[0] == "solid" { s.nodes[last].is_solid = words[1] == "yes" } else if words[0] == "fit" { s.nodes[last].is_fit = words[1] == "yes" } else { s.nodes[last].is_visible = words[1] == "yes" }
             continue
         }
-        if words[0] == "script" || words[0] == "texture" {
+        if words[0] == "script" || words[0] == "texture" || words[0] == "model" {
             let file = line[words[0].len() + 1..line.len()].clone()
             // Files have to be inside the project.
             if file.starts_with("/") || file.contains("..") { fail bad }
-            if words[0] == "script" { s.nodes[last].script = file } else { s.nodes[last].texture = file }
+            if words[0] == "model" {
+                if !is_model_file(file) { fail bad }
+                s.nodes[last].shape = file
+            } else if words[0] == "script" { s.nodes[last].script = file } else { s.nodes[last].texture = file }
             continue
         }
         let numbers: Vec<f32> = []

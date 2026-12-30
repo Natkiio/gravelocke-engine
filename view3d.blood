@@ -58,7 +58,11 @@ fn Editor.outlines(mut e: Editor) {
     }
     let p = places[e.picked]
     let kind = e.scene.nodes[e.picked].kind
-    if kind == .Model { e.edges(p, if e.scene.nodes[e.picked].shape == "floor" { 0.0 } else { 1.0 }, GOLD) }
+    if kind == .Model {
+        let (low, high) = e.bounds(e.picked)
+        let size = high.sub(low)
+        e.edges(Place { at: p.spot(v3((low.x + high.x) / 2.0, low.y, (low.z + high.z) / 2.0)), x: p.x.times(size.x), y: p.y.times(size.y), z: p.z.times(size.z) }, 1.0, GOLD)
+    }
     if kind == .Camera {
         // What it can see, 1 metre away.
         let round = [(-0.77f32, -0.58f32), (0.77, -0.58), (0.77, 0.58), (-0.77, 0.58)]
@@ -88,11 +92,18 @@ fn Editor.pick(mut e: Editor) {
             }
         }
     }
-    e.picked = e.mesh.hit(e.camera.at, e.mouse_way()) ?? 0
+    e.picked = 0
+    if e.mesh.hit(e.camera.at, e.mouse_way()) is .Some((i, _)) { e.picked = i }
 }
 
-/// Puts a script or texture on whatever you let go of it over.
+/// Puts a script or texture on whatever you let go of it over. A model lands on that spot.
 fn Editor.drop_in_view(mut e: Editor) {
     if !e.ui.let_go || e.ui.hot != "file" || !e.ui.is_over(e.view()) { return }
-    if e.mesh.hit(e.camera.at, e.mouse_way()) is .Some(i) { e.attach(i) }
+    let hit = e.mesh.hit(e.camera.at, e.mouse_way())
+    if is_model_file(e.picked_file) {
+        let far: f32 = if hit is .Some((_, f)) { f } else { 6.0 }
+        e.add_model(e.picked_file.clone(), e.camera.at.add(e.mouse_way().times(far)))
+        return
+    }
+    if hit is .Some((i, _)) { e.attach(i) }
 }

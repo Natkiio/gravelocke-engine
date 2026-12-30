@@ -36,8 +36,8 @@ fn light_at(lamps: [Lamp], at: V3, front: V3) -> V3 {
     sum
 }
 
-/// Makes one big list of triangles out of all the models.
-fn Scene.mesh(s: Scene) -> Mesh {
+/// Makes one big list of triangles out of all the models. `models` are the ones that came from files.
+fn Scene.mesh(s: Scene, models: [Import]) -> Mesh {
     let out = Mesh { corners: [], owners: [], parts: [] }
     let (places, shown) = (s.places(), s.shown())
     let lamps: Vec<Lamp> = []
@@ -47,15 +47,26 @@ fn Scene.mesh(s: Scene) -> Mesh {
     }
     for i in 0..s.nodes.len() {
         if s.nodes[i].kind != .Model || !shown[i] { continue }
+        let color = s.nodes[i].color.times(1.0 / 255.0)
+        let texture = s.nodes[i].texture.clone()
+        if is_model_file(s.nodes[i].shape) {
+            if find_import(models, s.nodes[i].shape) is .Some(j) {
+                if !models[j].parts.is_empty() {
+                    out.add_import(models[j], texture, places[i], color, lamps, i.to_u32())
+                    continue
+                }
+                texture = if models[j].failed != 0 { BROKEN.clone() } else { UNPAINTED.clone() }
+            } else { texture = UNPAINTED.clone() }
+        }
+        // A model that isn't there yet, or can't be read, is a box for now.
         let before = out.owners.len()
         let cover = Cover { metres: std.f32.max(s.nodes[i].covers, 0.05), is_fit: s.nodes[i].is_fit }
         for (a, b, c, d) in shape_sides(s.nodes[i].shape) {
             let p = places[i]
-            out.add_side((p.spot(a), p.spot(b), p.spot(c), p.spot(d)), s.nodes[i].color.times(1.0 / 255.0), cover, lamps, i.to_u32())
+            out.add_side((p.spot(a), p.spot(b), p.spot(c), p.spot(d)), color, cover, lamps, i.to_u32())
         }
         let count = ((out.owners.len() - before) * 3).to_u32()
-        let last = out.parts.len()
-        if last > 0 && out.parts[last - 1].texture == s.nodes[i].texture { out.parts[last - 1].corners += count } else { out.parts.push(Part { texture: s.nodes[i].texture.clone(), corners: count }) }
+        out.add_part(texture, count)
     }
     out
 }
@@ -120,9 +131,9 @@ fn Mesh.add_side(mut m: Mesh, side: (V3, V3, V3, V3), color: V3, cover: Cover, l
 
 fn Mesh.corner(m: Mesh, i: u64) -> V3 { v3(m.corners[i * 8], m.corners[i * 8 + 1], m.corners[i * 8 + 2]) }
 
-/// The first node that a straight line hits.
-fn Mesh.hit(m: Mesh, from: V3, way: V3) -> Option<u64> {
-    let best: Option<u64> = .None
+/// The first node that a straight line hits, and how many times `way` it is from there.
+fn Mesh.hit(m: Mesh, from: V3, way: V3) -> Option<(u64, f32)> {
+    let best: Option<(u64, f32)> = .None
     let nearest: f32 = 1.0e9
     for t in 0..m.owners.len() {
         let a = m.corner(t * 3)
@@ -136,7 +147,7 @@ fn Mesh.hit(m: Mesh, from: V3, way: V3) -> Option<u64> {
         let (u, v, far) = (s.dot(q) / facing, way.dot(r) / facing, ac.dot(r) / facing)
         if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && far > 0.05 && far < nearest {
             nearest = far
-            best = .Some(m.owners[t].to_u64())
+            best = .Some((m.owners[t].to_u64(), far))
         }
     }
     best

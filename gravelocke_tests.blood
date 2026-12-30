@@ -63,11 +63,11 @@ test "clicking finds the nearest shape" {
         n.at = v3(0.0, 0.0, z)
         s.nodes.push(move n)
     }
-    let m = s.mesh()
-    assert m.hit(v3(0.0, 0.5, 6.0), v3(0.0, 0.0, -1.0)) == .Some(3u64)
-    assert m.hit(v3(0.0, 0.5, -9.0), v3(0.0, 0.0, 1.0)) == .Some(4u64)
-    assert m.hit(v3(5.0, 3.0, 0.0), v3(0.0, -1.0, 0.0)) == .Some(1u64)
-    assert m.hit(v3(0.0, 0.5, 6.0), v3(0.0, 1.0, 0.0)) == .None
+    let m = s.mesh([])
+    assert what_it_hits(m, v3(0.0, 0.5, 6.0), v3(0.0, 0.0, -1.0)) == .Some(3u64)
+    assert what_it_hits(m, v3(0.0, 0.5, -9.0), v3(0.0, 0.0, 1.0)) == .Some(4u64)
+    assert what_it_hits(m, v3(5.0, 3.0, 0.0), v3(0.0, -1.0, 0.0)) == .Some(1u64)
+    assert what_it_hits(m, v3(0.0, 0.5, 6.0), v3(0.0, 1.0, 0.0)) == .None
 }
 
 /// Types text into an empty script, the way you would. Lines end with Return.
@@ -182,7 +182,7 @@ fn walk(at: V3, turn: V3, size: V3, from: V3, velocity: V3, seconds: f32, rate: 
     box.turn = turn
     box.size = size
     s.nodes.push(move box)
-    let mesh = s.mesh()
+    let mesh = s.mesh([])
     let m = Mover { at: from, velocity: velocity, on_ground: true, tall: 1.8, wide: 0.6 }
     let walls = mesh.walls([true, true, true, true], v3(0.0, 0.0, 0.0), 15.0, 99, 99)
     for _ in 0..(seconds * rate).to_i32() {
@@ -256,7 +256,7 @@ test "walking anywhere never puts you inside a box" {
         box.turn = turn
         box.size = v3(3.0, 2.0, 3.0)
         s.nodes.push(move box)
-        let walls = s.mesh().walls([true, true, true, true], v3(0.0, 0.0, 0.0), 20.0, 99, 99)
+        let walls = s.mesh([]).walls([true, true, true, true], v3(0.0, 0.0, 0.0), 20.0, 99, 99)
         let own = place(v3(0.0, 0.0, 0.0), turn, v3(3.0, 2.0, 3.0))
         for i in 0..20u32 {
             // Mostly towards the box, but never quite straight at it.
@@ -289,7 +289,7 @@ test "Areas know who is in them, and hidden things aren't there" {
     s.nodes[3].is_visible = false
     assert s.touching().is_empty()
     s.nodes[1].is_visible = false
-    assert s.mesh().owners.is_empty()
+    assert s.mesh([]).owners.is_empty()
     match (try read_scene(s.write())) {
         .Ok(t) => assert !t.nodes[1].is_visible && t.write() == s.write()
         .Err(_) => assert false
@@ -350,7 +350,7 @@ test "textures are saved, follow their files, and split the world into parts" {
         box.is_fit = true
         s.nodes.push(move box)
     }
-    let mesh = s.mesh()
+    let mesh = s.mesh([])
     assert mesh.parts.len() == 3 && mesh.parts[1].texture == "pictures/old wall.png"
     let sum: u32 = 0
     for p in mesh.parts { sum += p.corners }
@@ -362,4 +362,48 @@ test "textures are saved, follow their files, and split the world into parts" {
     }
     assert moved_scripts(text, "pictures/", "art/").contains("  texture art/old wall.png\n")
     assert (try read_scene(text.replace("pictures/", "../"))) is .Err(_)
+}
+
+fn what_it_hits(m: Mesh, from: V3, way: V3) -> Option<u64> {
+    if m.hit(from, way) is .Some((i, _)) { return .Some(i) }
+    .None
+}
+
+/// One triangle that lies flat, 2 metres up, facing up.
+const ONE_TRIANGLE: str = "gravelocke model 1\ntriangles 1\nnote Careful\npart chair.blend_0.png\n0 2 0 0 1 0 0 0 1 1 1\n1 2 -1 0 1 0 0 0 1 0.5 1\n-1 2 -1 0 1 0 0 0 1 1 1\n"
+
+test "models from Blender are read, placed and saved" {
+    match (try read_model("models/chair.blend", ONE_TRIANGLE)) {
+        .Ok(model) => {
+            assert model.triangles == 1 && model.notes.len() == 1 && model.low == v3(-1.0, 2.0, -1.0) && model.high == v3(1.0, 2.0, 0.0)
+            assert model.parts[0].texture == ".imported/models/chair.blend_0.png"
+            let s = starter_scene()
+            let chair = new_node(.Model)
+            chair.shape = "models/chair.blend"
+            chair.at = v3(5.0, 1.0, 0.0)
+            chair.size = v3(3.0, 1.0, 3.0)
+            s.nodes.push(move chair)
+            let models: Vec<Import> = []
+            // Until it's been read, there's a box.
+            assert s.mesh(models).parts[1].texture == UNPAINTED
+            models.push(move model)
+            let m = s.mesh(models)
+            assert m.parts[1].texture == ".imported/models/chair.blend_0.png" && m.parts[1].corners == 3
+            assert close(m.corner(m.owners.len() * 3 - 2), v3(8.0, 3.0, -3.0))
+            assert what_it_hits(m, v3(5.0, 9.0, -1.0), v3(0.0, -1.0, 0.0)) == .Some(3u64)
+            let text = s.write()
+            assert text.contains("  model models/chair.blend\n")
+            match (try read_scene(text)) {
+                .Ok(t) => assert t.write() == text
+                .Err(_) => assert false
+            }
+            assert moved_scripts(text, "models/chair.blend", "seat.blend").contains("  model seat.blend\n")
+            assert (try read_scene(text.replace("chair.blend", "chair.txt"))) is .Err(_)
+        }
+        .Err(_) => assert false
+    }
+    assert (try read_model("a.blend", ONE_TRIANGLE.replace("0.5", "?"))) is .Err(_)
+    assert (try read_model("a.blend", ONE_TRIANGLE.replace("part chair", "part ../chair"))) is .Err(_)
+    assert (try read_model("a.blend", "gravelocke model 1\n")) is .Err(_)
+    assert nice_name("models/old_chair.blend") == "Old chair"
 }

@@ -45,6 +45,9 @@ struct Editor {
     is_snap: bool
     drag: Drag
     pictures: Vec<Picture>
+    /// Models from files, and the one that Blender is busy with.
+    models: Vec<Import>
+    importing: str
     /// Which Bodies are in which Areas.
     touching: Vec<(u64, u64)>
     is_closed: bool
@@ -74,12 +77,12 @@ fn open_editor(folder: str, engine: str) -> Editor needs { Window, std.sys.Fs } 
         folder: folder.clone(), file: "main.scene", files: files_in(folder), picked_file: "", closed: []
         saved: "", now: "", past: [], future: [], codes: [], code: 0, is_script: false, has_code_focus: false
         said: [], ask: .Nothing, ask_scroll: 0, is_playing: false, tool: .Move, is_snap: false
-        drag: Drag { handle: 0, size: zero, tall: 0.0, wide: 0.0, real: nowhere, ways: [zero; 3], x: 0.0, y: 0.0, along: 0.0, spot: zero }, pictures: [], touching: [], is_closed: false, engine: engine.clone(), app: "", waiting: ""
+        drag: Drag { handle: 0, size: zero, tall: 0.0, wide: 0.0, real: nowhere, ways: [zero; 3], x: 0.0, y: 0.0, along: 0.0, spot: zero }, pictures: [], models: [], importing: "", touching: [], is_closed: false, engine: engine.clone(), app: "", waiting: ""
         scroll: 0, file_scroll: 0, is_file_lost: false, is_code_lost: false, age: 0, w: 1400.0, h: 860.0
     }
     e.app = (std.sys.Fs.read_text(settings_file()) ?? "").trim().clone()
     e.now = e.scene.write()
-    e.mesh = e.scene.mesh()
+    e.mesh = e.scene.mesh(e.models)
     if e.has_file("main.scene") && !e.open("main.scene") {
         // Never save over a scene that we couldn't read.
         e.file = e.free_path("scene", ".scene")
@@ -107,7 +110,7 @@ fn Editor.open(mut e: Editor, file: str) -> bool needs { std.sys.Fs } {
             e.future.clear()
             e.picked = 0
             e.scroll = 0
-            e.mesh = e.scene.mesh()
+            e.mesh = e.scene.mesh(e.models)
             e.say("Opened $file")
             true
         }
@@ -137,7 +140,7 @@ fn Editor.save(mut e: Editor) -> bool needs { Window, std.sys.Fs } {
 fn Editor.notice(mut e: Editor) {
     let text = e.scene.write()
     if text == e.now { return }
-    e.mesh = e.scene.mesh()
+    e.mesh = e.scene.mesh(e.models)
     if e.ui.hot != "" && !e.ui.let_go { return }
     e.past.push(e.now.clone())
     if e.past.len() > 200 { let _ = try e.past.remove(0) }
@@ -151,7 +154,7 @@ fn Editor.undo(mut e: Editor, is_redo: bool) {
         if is_redo { e.past.push(e.now.clone()) } else { e.future.push(e.now.clone()) }
         if (try read_scene(text)) is .Ok(scene) { e.scene = move scene }
         e.now = text
-        e.mesh = e.scene.mesh()
+        e.mesh = e.scene.mesh(e.models)
         e.picked = std.num.min(e.picked, e.scene.nodes.len() - 1)
         e.say(if is_redo { "Redone" } else { "Undone" })
     }
@@ -232,7 +235,7 @@ fn Editor.stop(mut e: Editor) needs { Lua, Window } {
     Window.play(0)
     Lua.close()
     if (try read_scene(e.now)) is .Ok(scene) { e.scene = move scene }
-    e.mesh = e.scene.mesh()
+    e.mesh = e.scene.mesh(e.models)
 }
 
 /// Runs the scripts once, and looks through the first Camera, if there is one.
@@ -263,7 +266,7 @@ fn Editor.play_on(mut e: Editor) needs { Lua, Window, std.sys.Fs } {
     let now = e.scene.touching()
     if !e.tell(now, e.touching.clone(), true) || !e.tell(e.touching.clone(), now, false) { return }
     e.touching = move now
-    e.mesh = e.scene.mesh()
+    e.mesh = e.scene.mesh(e.models)
 }
 
 /// Tells the Areas' scripts about the pairs that are in `these` but not in `those`. Gives false if that went wrong.
@@ -327,6 +330,7 @@ fn Editor.frame(mut e: Editor, is_open: bool) needs { Lua, Window, std.sys.Fs } 
         e.check_codes()
         e.check_pictures()
     }
+    if e.age % 10 == 0 && !e.is_playing { e.check_models() }
     if !e.is_playing { e.take_dropped() }
     if e.is_playing { e.play_on() }
     // While it plays, or asks something, nothing else can be clicked.
@@ -360,7 +364,7 @@ fn Editor.frame(mut e: Editor, is_open: bool) needs { Lua, Window, std.sys.Fs } 
     e.ui.x = x
     e.ui.y = y
     if e.is_playing { return }
-    if e.ask == .App { e.pick_app() } else if e.ask == .Script || e.ask == .Texture { e.choose_file() } else if e.ask != .Nothing { e.ask_to_save() }
+    if e.ask == .App { e.pick_app() } else if e.ask == .Script || e.ask == .Texture || e.ask == .Model { e.choose_file() } else if e.ask != .Nothing { e.ask_to_save() }
 }
 
 /// The name of what you're dragging, next to the mouse.
@@ -399,8 +403,11 @@ fn Editor.shortcuts(mut e: Editor) needs { Lua, Window, std.sys.Fs } {
 /// Moves the camera so that you can see the picked node.
 fn Editor.go_to_picked(mut e: Editor) {
     let p = e.scene.places()[e.picked]
-    let size = if e.scene.nodes[e.picked].kind == .Model { std.f32.clamp(p.size().length(), 1.0, 15.0) } else { 2.0 }
-    e.camera.at = p.at.sub(e.camera.ahead().times(size * 1.5 + 1.0))
+    let (low, high) = e.bounds(e.picked)
+    let is_model = e.scene.nodes[e.picked].kind == .Model
+    let size = if is_model { std.f32.clamp(p.along(high.sub(low)).length(), 1.0, 15.0) } else { 2.0 }
+    let middle = if is_model { p.spot(low.add(high).times(0.5)) } else { p.at }
+    e.camera.at = middle.sub(e.camera.ahead().times(size * 1.5 + 1.0))
 }
 
 fn Editor.toolbar(mut e: Editor) needs { Lua, Window, std.sys.Fs } {

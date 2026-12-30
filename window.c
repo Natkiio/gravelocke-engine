@@ -251,7 +251,7 @@ void window_picture(uint32_t slot, const uint8_t *pixels, size_t count, uint32_t
 // Reads a PNG into a slot, or into a free one if that's 0. Gives the slot, or 0 if it couldn't.
 uint32_t window_load_picture(const uint8_t *path, size_t length, uint32_t slot) {
     if (slot >= SLOTS) return 0;
-    for (uint32_t i = 2; i < SLOTS && !slot; i++) if (!pictures[i]) slot = i;
+    for (uint32_t i = 3; i < SLOTS && !slot; i++) if (!pictures[i]) slot = i;
     if (!slot) return 0;
     char *name = NULL;
     SDL_asprintf(&name, "%.*s", (int)length, (const char *)path);
@@ -275,7 +275,7 @@ uint32_t window_load_picture(const uint8_t *path, size_t length, uint32_t slot) 
 }
 
 void window_drop_picture(uint32_t slot) {
-    if (slot < 2 || slot >= SLOTS) return;
+    if (slot < 3 || slot >= SLOTS) return;
     SDL_ReleaseGPUTexture(card, pictures[slot]);
     pictures[slot] = NULL;
 }
@@ -373,7 +373,37 @@ uint64_t window_file_time(const uint8_t *path, size_t length) {
     SDL_PathInfo info = {0};
     bool is_there = SDL_GetPathInfo(file, &info) && info.type == SDL_PATHTYPE_FILE;
     SDL_free(file);
-    return is_there ? (uint64_t)info.modify_time : 0;
+    // In microseconds, as data/blender.py can't set it more exactly than that.
+    return is_there ? (uint64_t)info.modify_time / 1000 : 0;
+}
+
+// Runs another program in the background, which is how Blender reads models for us.
+static SDL_Process *job;
+int32_t window_start_job(const uint8_t *words, size_t length) {
+    if (job) return 0;
+    char *text = text_of(words, length), *rest = text;
+    const char *args[32] = {0};
+    for (int i = 0; i < 31 && rest; i++) {
+        args[i] = rest;
+        rest = SDL_strchr(rest, '\n');
+        if (rest) *rest++ = 0;
+    }
+    SDL_PropertiesID how = SDL_CreateProperties();
+    SDL_SetPointerProperty(how, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, args);
+    SDL_SetNumberProperty(how, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_NULL);
+    SDL_SetNumberProperty(how, SDL_PROP_PROCESS_CREATE_STDERR_NUMBER, SDL_PROCESS_STDIO_NULL);
+    job = SDL_CreateProcessWithProperties(how);
+    SDL_DestroyProperties(how);
+    SDL_free(text);
+    return job != NULL;
+}
+int32_t window_job(void) {
+    int code = 0;
+    if (!job) return 0;
+    if (!SDL_WaitProcess(job, false, &code)) return 1;
+    SDL_DestroyProcess(job);
+    job = NULL;
+    return code == 0 ? 2 : 3;
 }
 
 // The files that were dropped on the window, once.

@@ -37,8 +37,8 @@ We're rebuilding from nothing, and these work:
 - Bodies that walk, jump and are stopped by solid things, and Areas that notice them
 - Handles for moving, turning and resizing things in the 3D view
 - Your own textures, from PNG files
+- Models from Blender: save a `.blend` file in the project, and it changes in the editor each time you save it
 
-Still to come before the steps below: Blender models, and moving things by dragging them in the 3D view.
 
 ## The road to 0.01
 

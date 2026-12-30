@@ -4,9 +4,10 @@ namespace gravelocke
 /// A texture that's on the graphics card. `time` is when its file was last changed.
 struct Picture { path: str, slot: u32, time: u64 }
 
-/// The first two slots are always there: our own bricks, and pink squares for a file that can't be read.
+/// The first three slots are always there: our own bricks, pink squares for a file that can't be read, and white.
 const BRICKS: u32 = 0
 const MISSING: u32 = 1
+const WHITE: u32 = 2
 
 /// Bright pink and black squares, so that you can't miss it.
 fn make_missing() -> Vec<u8> {
@@ -23,6 +24,8 @@ fn make_missing() -> Vec<u8> {
 /// The slot of a texture. It's read from its file the first time.
 fn Editor.slot(mut e: Editor, path: str) -> u32 needs { Window } {
     if path.is_empty() { return BRICKS }
+    if path == UNPAINTED { return WHITE }
+    if path == BROKEN { return MISSING }
     for p in e.pictures { if p.path == path { return p.slot } }
     let file = std.bytes.of_str(e.path(path))
     let slot = Window.load_picture(file, 0)
@@ -45,7 +48,7 @@ fn Editor.check_pictures(mut e: Editor) needs { Window } {
     let i: u64 = 0
     while i < e.pictures.len() {
         let is_used = false
-        for n in e.scene.nodes { if n.kind == .Model && n.texture == e.pictures[i].path { is_used = true } }
+        for p in e.mesh.parts { if p.texture == e.pictures[i].path { is_used = true } }
         let slot = e.pictures[i].slot
         if !is_used {
             if slot != MISSING { Window.drop_picture(slot) }
@@ -60,7 +63,7 @@ fn Editor.check_pictures(mut e: Editor) needs { Window } {
             let new = if time == 0 { 0 } else { Window.load_picture(file, if slot == MISSING { 0 } else { slot }) }
             if new != 0 {
                 e.pictures[i].slot = new
-                e.say("${e.pictures[i].path} has changed, so here's the new one.")
+                if !e.pictures[i].path.starts_with(".") { e.say("${e.pictures[i].path} has changed, so here's the new one.") }
             }
         }
         i += 1
@@ -72,8 +75,9 @@ fn Editor.texture_part(mut e: Editor, mut n: Node, x: f32, y: f32, wide: f32) ->
     e.ui.text("Texture", x, y, DIM)
     let spot = rect(x, y + 19.0, wide, 25.0)
     if e.ui.is_over(rect(x, y, wide, 76.0)) && e.ui.let_go && e.ui.hot == "file" && e.picked_file.ends_with(".png") { n.texture = e.picked_file.clone() }
+    let is_file = is_model_file(n.shape)
     if n.texture.is_empty() {
-        if e.ui.button("Bricks (click to choose)", spot) {
+        if e.ui.button(if is_file { "From Blender" } else { "Bricks (click to choose)" }, spot) {
             e.ask = .Texture
             e.ask_scroll = 0
         }
@@ -85,6 +89,8 @@ fn Editor.texture_part(mut e: Editor, mut n: Node, x: f32, y: f32, wide: f32) ->
         }
         if e.ui.button("x", rect(x + wide - 34.0, spot.y, 34.0, 25.0)) { n.texture = "" }
     }
+    // Blender says how it lies on its own models.
+    if is_file { return 54.0 }
     // Either it goes on over the whole side again and again, or once.
     n.is_fit = e.ui.check("Fit each side", rect(x, y + 49.0, wide / 2.0 + 10.0, 23.0), n.is_fit)
     if !n.is_fit {
@@ -112,6 +118,6 @@ fn Editor.take_dropped(mut e: Editor) needs { Window, std.sys.Fs } {
         }
         e.list_files()
         e.pick_file(to)
-        e.say(if to.ends_with(".png") { "Added $to. Drag it onto a Model to use it." } else { "Added $to" })
+        e.say(if to.ends_with(".png") { "Added $to. Drag it onto a Model to use it." } else if is_model_file(to) { "Added $to. Drag it into the 3D view to use it." } else { "Added $to" })
     }
 }

@@ -25,12 +25,12 @@ fn moved_path(path: str, from: str, to: str) -> str {
     "$to${path[from.len()..path.len()]}"
 }
 
-/// Puts the new place of a script or texture in a scene's text.
+/// Puts the new place of a script, texture or model in a scene's text.
 fn moved_scripts(text: str, from: str, to: str) -> str {
     let out = ""
     for line in text.lines() {
         let words = line.trim()
-        let kind = if words.starts_with("script ") { "script" } else if words.starts_with("texture ") { "texture" } else { "" }
+        let kind = if words.starts_with("script ") { "script" } else if words.starts_with("texture ") { "texture" } else if words.starts_with("model ") { "model" } else { "" }
         if !kind.is_empty() {
             let file = words[kind.len() + 1..words.len()].clone()
             out.push("  $kind ${moved_path(file, from, to)}\n")
@@ -102,6 +102,7 @@ fn Editor.move_file(mut e: Editor, from: str, to: str) needs { Window, std.sys.F
     for n in mut e.scene.nodes {
         n.script = moved_path(n.script, from, to)
         n.texture = moved_path(n.texture, from, to)
+        if is_model_file(n.shape) { n.shape = moved_path(n.shape, from, to) }
     }
     e.now = moved_scripts(e.now, from, to)
     e.saved = moved_scripts(e.saved, from, to)
@@ -149,7 +150,12 @@ fn Editor.open_file(mut e: Editor, path: str) needs { Window, std.sys.Fs } {
             let _ = e.open(path)
             e.is_script = false
         }
-    } else if path.ends_with(".lua") || path.ends_with(".txt") || path.ends_with(".md") { e.open_code(path) } else if path.ends_with(".png") { e.say("Drag it onto a Model to use it as a texture.") } else { e.say("Gravelocke can't open ${short_name(path)} yet.") }
+    } else if path.ends_with(".lua") || path.ends_with(".txt") || path.ends_with(".md") { e.open_code(path) } else if is_model_file(path) {
+        if path.ends_with(".blend") {
+            Window.edit(std.bytes.of_str("Blender"), std.bytes.of_str(e.path(path)))
+            e.say("Opened $path in Blender. Save it there, and it changes here too.")
+        } else { e.say("Drag it into the 3D view to use it.") }
+    } else if path.ends_with(".png") { e.say("Drag it onto a Model to use it as a texture.") } else { e.say("Gravelocke can't open ${short_name(path)} yet.") }
 }
 
 /// Which files show: the ones that aren't in a closed folder.
@@ -210,13 +216,13 @@ fn Editor.file_dock(mut e: Editor) needs { Window, std.sys.Fs } {
         let is_closed = false
         for folder in e.closed { if folder == path { is_closed = true } }
         if is_folder { e.ui.letter(if is_closed { 1 } else { 2 }, x, r.y + 3.0, GOLD) } else {
-            e.ui.box(rect(x + 1.0, r.y + 8.0, 7.0, 7.0), if path.ends_with(".scene") { GREEN } else if path.ends_with(".lua") { BLUE } else if path.ends_with(".png") { RED } else { DIM })
+            e.ui.box(rect(x + 1.0, r.y + 8.0, 7.0, 7.0), if path.ends_with(".scene") { GREEN } else if path.ends_with(".lua") { BLUE } else if path.ends_with(".png") { RED } else if is_model_file(path) { 0xF08A5A } else { DIM })
         }
         let name = if path.is_empty() { short_name(e.folder) } else { short_name(path) }
         e.ui.text(fit(name, LEFT - x - 22.0), x + 14.0, r.y + 3.0, if path == e.file { GOLD } else { PALE })
         // How many nodes in this scene use it.
         let uses: u64 = 0
-        for n in e.scene.nodes { if !path.is_empty() && (n.script == path || n.texture == path) { uses += 1 } }
+        for n in e.scene.nodes { if !path.is_empty() && (n.script == path || n.kind == .Model && (n.texture == path || n.shape == path)) { uses += 1 } }
         if uses > 0 {
             let count = if uses == 1 { "1 node" } else { "$uses nodes" }
             if name.len() + count.len() < 26 { e.ui.text(count, LEFT - 10.0 - count.len().to_f32() * 8.0, r.y + 3.0, DIM) }

@@ -8,6 +8,7 @@ pub fn main() -> u8 {
         }
         Window.picture(BRICKS, make_bricks(), PICTURE)
         Window.picture(MISSING, make_missing(), PICTURE)
+        Window.picture(WHITE, [255, 255, 255, 255], 1)
         let engine = std.sys.Fs.read_text(std.path.join(home(), "data/engine.lua")) ?? ""
         let e = open_editor(std.path.join(home(), "demo"), engine)
 
