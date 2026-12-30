@@ -1,0 +1,361 @@
+/// `gravelocke` opens the demo. `gravelocke some/folder` opens that game, or starts a new one there.
+namespace gravelocke
+
+struct App { assets: Assets, edit: Editor, root: str, time: f32, convert: Vec<str>, is_converting: bool }
+
+fn read_mouse() -> Mouse needs { Window } {
+    Mouse {
+        x: Window.mouse(2)
+        y: Window.mouse(3)
+        dx: Window.mouse(0)
+        dy: Window.mouse(1)
+        wheel: Window.mouse(4)
+        pressed: Window.mouse(5) > 0.0
+        held: Window.mouse(6) > 0.0
+        released: Window.mouse(7) > 0.0
+        looking: Window.mouse(8) > 0.0
+        clicks: Window.mouse(9).to_u64()
+    }
+}
+
+fn is_held(key: str) -> bool needs { Window } { Window.is_held(std.bytes.of_str(key)) != 0 }
+
+/// The scene you get in a new project: ground, sky, light and something to look at.
+fn starter_scene() -> Scene {
+    let s = Scene.new()
+    for i in [7u64, 5, 3, 1, 6] {
+        let n = menu_node(i)
+        n.id = s.fresh()
+        if i == 1 { n.color = 0xC86A48 }
+        if i == 3 { n.color = 0x6E8060 }
+        if i == 6 { n.at = v3(0.0, 1.6, 6.0) }
+        let part: Vec<Node> = []
+        part.push(move n)
+        let _ = s.insert(0, move part)
+    }
+    s
+}
+
+const NEW_SCRIPT: str = "-- Runs once, when the game starts.\nfunction ready(self)\nend\n\n-- Runs every frame. dt is the time since the last one, in seconds.\nfunction update(self, dt)\n  self.turn = self.turn + 90 * dt\nend\n"
+
+fn load_scene(a: Assets, file: str) -> Result<Scene, str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(a.path(file)) ?? ""
+    if text.is_empty() { return .Err("Could not read $file") }
+    match (try read_scene(text)) {
+        .Ok(s) => .Ok(s.clone())
+        .Err(bad) => .Err("There's a mistake on line ${bad.line} of $file")
+    }
+}
+
+fn App.save(mut p: App) needs { std.sys.Fs } {
+    p.edit.stop_typing(true)
+    if !p.edit.changed { return }
+    match (try std.sys.Fs.write_atomic(p.assets.path(p.edit.file), std.bytes.of_str(write_scene(p.edit.scene)))) {
+        .Ok(_) => {
+            p.edit.changed = false
+            p.edit.notes.push((false, "Saved ${p.edit.file}"))
+        }
+        .Err(_) => p.edit.notes.push((true, "Could not save ${p.edit.file}"))
+    }
+}
+
+/// Looks for new and changed files, and starts turning Blender files into models.
+fn App.refresh(mut p: App) -> Vec<str> needs { Gfx, System, std.sys.Fs } {
+    let changed = p.assets.refresh()
+    for f in p.assets.files {
+        let is_3d = f.path.ends_with(".blend") || f.path.ends_with(".glb") || f.path.ends_with(".gltf") || f.path.ends_with(".fbx")
+        if !is_3d || p.convert.contains(f.path) { continue }
+        if p.assets.time_of("models/${stem(f.path)}.obj") < f.time && changed.contains(f.path) { p.convert.push(f.path.clone()) }
+    }
+    for t in p.assets.troubles { p.edit.notes.push((true, t.clone())) }
+    p.assets.troubles.clear()
+    for path in changed { if path.ends_with(".obj") { p.draw_thumb(path) } }
+    changed
+}
+
+fn App.run_blender(mut p: App) needs { System } {
+    if p.is_converting {
+        let state = System.job()
+        if state == 0 { return }
+        p.is_converting = false
+        let path = p.convert.remove(0) ?? ""
+        if state == 1 {
+            p.edit.notes.push((false, "Brought in $path. It's in Models."))
+        } else {
+            p.edit.notes.push((true, "Blender could not open $path"))
+        }
+    }
+    if p.convert.is_empty() { return }
+    let path = p.convert[0].clone()
+    let blender = "/Applications/Blender.app/Contents/MacOS/Blender"
+    let words = [
+        blender, "--background", "--factory-startup", "--disable-autoexec", "--python-exit-code", "1", "--python", std.path.join(p.root, "tools/import.py"), "--",
+        p.assets.path(path), p.assets.path("models/${stem(path)}.obj"), p.assets.path("textures"),
+    ]
+    if System.start(std.bytes.of_str(lines_of(words))) == 0 {
+        p.edit.notes.push((true, "Blender isn't in Applications, so $path can't be brought in."))
+        p.convert.clear()
+        return
+    }
+    p.is_converting = true
+    p.edit.notes.push((false, "Bringing in $path with Blender..."))
+}
+
+fn lines_of(words: [str]) -> str {
+    let out = ""
+    for w in words { out.push("$w\n") }
+    out
+}
+
+/// Draws the small picture of a model.
+fn App.draw_thumb(p: App, name: str) needs { Gfx } {
+    let .Some(i) = p.assets.model(name) else { return }
+    if i >= 255 { return }
+    let s = Scene.new()
+    let world = new_node(s.fresh(), .World)
+    world.color = DARK
+    world.color2 = 0x404040
+    world.knobs[0] = FAR
+    world.knobs[1] = FAR * 2.0
+    world.knobs[3] = 1.0
+    let thing = new_node(s.fresh(), .Model)
+    thing.model = name.clone()
+    let sun = menu_node(5)
+    sun.id = s.fresh()
+    sun.knobs[0] = 0.5
+    sun.rot = v3(-40.0, 70.0, 0.0)
+    s.nodes.push(move world)
+    s.nodes.push(move sun)
+    s.nodes.push(move thing)
+    let m = p.assets.models[i]
+    let size = std.f32.max(m.high.sub(m.low).len(), 0.01)
+    let turn = placed(ZERO, v3(-22.0, 32.0, 0.0), ONE)
+    let cam = Mat { at: m.low.add(m.high).times(0.5).add(turn.z.times(size * 1.7)), ..turn }
+    let d = make_drawing(s, p.assets, View { cam: cam, angle: 36.0, w: 192.0, h: 192.0, time: 0.0, is_plain: false, marked: [] })
+    Gfx.draw(i.to_u32() + 1, d.frame, d.draws, d.corners, d.batches)
+}
+
+fn App.open_scene(mut p: App, file: str) needs { std.sys.Fs } {
+    p.save()
+    // An unsaved scene is never thrown away.
+    if p.edit.changed { return }
+    match load_scene(p.assets, file) {
+        .Ok(s) => {
+            let new = Editor.new(s.clone(), file)
+            for n in p.edit.notes { new.notes.push(n.clone()) }
+            new.tab = p.edit.tab
+            new.look_from_camera()
+            p.edit = move new
+        }
+        .Err(why) => p.edit.notes.push((true, why.clone()))
+    }
+}
+
+/// Starts by looking from above and behind the scene's camera.
+fn Editor.look_from_camera(mut e: Editor) {
+    let .Some((m, _)) = e.scene.camera() else { return }
+    let turn = m.degrees()
+    e.turn = turn.y
+    e.pitch = -20.0
+    e.at = m.at.add(v3(0.0, 3.5, 0.0)).add(m.z.unit().times(5.0))
+}
+
+/// Writes a new file, unless there's one there already.
+fn App.new_file(mut p: App, path: str, text: str) -> bool needs { std.sys.Fs } {
+    if std.sys.Fs.exists(p.assets.path(path)) ?? true {
+        p.edit.notes.push((true, "There's already a file called $path"))
+        return false
+    }
+    match (try std.sys.Fs.write_atomic(p.assets.path(path), std.bytes.of_str(text))) {
+        .Ok(_) => true
+        .Err(_) => {
+            p.edit.notes.push((true, "Could not make $path"))
+            false
+        }
+    }
+}
+
+/// The biggest picture with the game's 4 to 3 shape that fits in the window.
+fn game_area(w: f32, h: f32) -> Rect {
+    let k = std.f32.min(w / 4.0, h / 3.0)
+    rect((w - k * 4.0) / 2.0, (h - k * 3.0) / 2.0, k * 4.0, k * 3.0)
+}
+
+fn Play.panels(p: Play, w: f32, h: f32) -> Shapes {
+    let o = Shapes { list: [] }
+    let r = game_area(w, h)
+    o.view(0, r)
+    o.clip(r)
+    let showing = p.scene.showing()
+    for i in 0..p.scene.nodes.len() {
+        let n = p.scene.nodes[i]
+        if n.kind != .Label || !showing[i] { continue }
+        // Labels are placed on a screen 320 wide and 240 high, and written from their middle.
+        let k = r.w / 320.0
+        let size = n.knobs[2] * k * 0.5
+        let y = n.knobs[1]
+        for line in n.model.split("\n") {
+            o.words(line, r.x + n.knobs[0] * k - line.len().to_f32() * 4.0 * size, r.y + y * k, n.color, size)
+            y += 9.5 * n.knobs[2]
+        }
+    }
+    for i in p.old_notes..p.notes.len() {
+        let (is_bad, words) = p.notes[i]
+        if !is_bad { continue }
+        o.box(rect(r.x, r.y, r.w, 28.0), DARK)
+        o.text(fit(words, r.w - 24.0), r.x + 12.0, r.y + 5.0, RED)
+        break
+    }
+    o.no_clip()
+    o
+}
+
+/// Plays the scene until Escape. Gives false if the window was closed.
+fn App.play(mut p: App, prelude: str) -> bool needs { Gfx, Lua, System, Window, std.sys.Fs } {
+    let game = Play.start(p.edit.scene, prelude)
+    Window.play(1)
+    let is_open = true
+    let since: f32 = 0.0
+    while true {
+        let dt = Window.mouse(10)
+        game.step(p.assets, dt, Window.mouse(0), Window.mouse(1))
+        if game.wants_quit { break }
+        if !game.next_scene.is_empty() {
+            let name = game.next_scene.clone()
+            match load_scene(p.assets, "scenes/$name.scene") {
+                .Ok(s) => {
+                    let notes = game.notes.clone()
+                    game = Play.start(s, prelude)
+                    game.notes = move notes
+                }
+                .Err(why) => {
+                    game.notes.push((true, why.clone()))
+                    game.next_scene = ""
+                }
+            }
+        }
+        let (cam, angle) = game.scene.camera() ?? (p.edit.camera(), 57.0f32)
+        let h = game.scene.lines()
+        let view = View { cam: cam, angle: angle, w: h * 4.0 / 3.0, h: h, time: game.time, is_plain: false, marked: [] }
+        let d = make_drawing(game.scene, p.assets, view)
+        Gfx.draw(0, d.frame, d.draws, d.corners, d.batches)
+        let o = game.panels(Window.mouse(11), Window.mouse(12))
+        if Window.frame(o.list) == 0 {
+            is_open = false
+            break
+        }
+        let is_leaving = false
+        let code = Window.press()
+        while code != 0 {
+            if code & TYPED == 0 {
+                if code & 0x47FFFFFF == KEY_ESCAPE { is_leaving = true }
+                Window.key_name(code)
+                game.pressed.push(given_text())
+            }
+            code = Window.press()
+        }
+        if is_leaving { break }
+        // Saved a script? The game carries on with the new one.
+        since += dt
+        if since > 0.5 {
+            since = 0.0
+            for path in p.refresh() { if path.ends_with(".lua") { game.reload(path) } }
+        }
+    }
+    Window.play(0)
+    for n in game.notes { p.edit.notes.push(n.clone()) }
+    is_open
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Window, Gfx, System, Lua } {
+        System.home()
+        let root = given_text()
+        let args = std.os.args()
+        let folder = if args.is_empty() { std.path.join(root, "demos/graveyard") } else { args[0].clone() }
+        let prelude = std.sys.Fs.read_text(std.path.join(root, "data/gravelocke.lua")) ?? ""
+        let is_hidden = std.sys.Env.var("GRAVELOCKE_HIDDEN") is .Some(_)
+        if Window.open(std.bytes.of_str(std.path.join(root, "data/font.png")), if is_hidden { 1 } else { 0 }) == 0 {
+            std.sys.Stdio.eprintln("Could not open a window. Is the data folder next to gravelocke?")
+            return 1
+        }
+        for name in ["", "/models", "/textures", "/scripts", "/scenes"] { let _ = System.make_folder(std.bytes.of_str("$folder$name")) }
+        let p = App { assets: Assets.open(folder), edit: Editor.new(starter_scene(), "scenes/main.scene"), root: root, time: 0.0, convert: [], is_converting: false }
+        Window.title(std.bytes.of_str("Gravelocke - ${std.path.file_name(folder) ?? folder.clone()}"))
+        let _ = p.refresh()
+        for s in SHAPES { p.draw_thumb(s) }
+        if p.assets.has_file("scenes/main.scene") {
+            match load_scene(p.assets, "scenes/main.scene") {
+                .Ok(s) => p.edit = Editor.new(s.clone(), "scenes/main.scene")
+                .Err(why) => {
+                    // Stop here, so the broken file is never saved over.
+                    std.sys.Stdio.eprintln(why)
+                    return 1
+                }
+            }
+        } else {
+            p.edit.changed = true
+        }
+        p.edit.look_from_camera()
+
+        let since: f32 = 0.0
+        while true {
+            p.edit.w = Window.mouse(11)
+            p.edit.h = Window.mouse(12)
+            let d = make_drawing(p.edit.scene, p.assets, p.edit.view(p.time))
+            Gfx.draw(0, d.frame, d.draws, d.corners, d.batches)
+            let o = p.edit.panels(p.assets)
+            if Window.frame(o.list) == 0 { break }
+            let dt = Window.mouse(10)
+            p.time += dt
+            let m = read_mouse()
+            // Letters only fly the camera while you're looking around.
+            let l = m.looking
+            let is_free = p.edit.typing == .Nothing
+            let held: [bool; 7] = [
+                l && is_held("w") || is_free && is_held("up"), l && is_held("s") || is_free && is_held("down"), l && is_held("a") || is_free && is_held("left"),
+                l && is_held("d") || is_free && is_held("right"), l && is_held("e"), l && is_held("q"), is_held("shift"),
+            ]
+            p.edit.step(p.assets, m, held, is_held("shift"), dt)
+            let code = Window.press()
+            while code != 0 {
+                p.edit.press(p.assets, code)
+                code = Window.press()
+            }
+            let wishes: Vec<Wish> = []
+            std.mem.swap(mut wishes, mut p.edit.wishes)
+            let is_closed = false
+            for w in wishes {
+                let file = p.edit.wish_file.clone()
+                match w {
+                    .Save => p.save()
+                    .Play => {
+                        // Saved first, so a script that never ends can't lose your work.
+                        p.save()
+                        if !p.play(prelude) { is_closed = true }
+                    }
+                    .OpenScene => p.open_scene(file)
+                    .NewScene => if p.new_file(file, write_scene(starter_scene())) {
+                        let _ = p.refresh()
+                        p.open_scene(file)
+                    }
+                    .NewScript => if p.new_file(file, NEW_SCRIPT) {
+                        let _ = p.refresh()
+                        System.edit(std.bytes.of_str(p.assets.path(file)))
+                    }
+                    .EditScript => System.edit(std.bytes.of_str(p.assets.path(file)))
+                }
+            }
+            if is_closed { break }
+            since += dt
+            if since > 0.5 {
+                since = 0.0
+                let _ = p.refresh()
+                p.run_blender()
+            }
+        }
+        p.save()
+        Window.close()
+    }
+    0
+}

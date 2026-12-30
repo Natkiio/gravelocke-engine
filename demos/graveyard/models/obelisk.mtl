@@ -1,0 +1,4 @@
+newmtl stone
+map_Kd stone.png
+newmtl snowy_stone
+map_Kd snowy_stone.png

@@ -1,0 +1,6 @@
+newmtl church
+map_Kd church.png
+newmtl stained_glass
+map_Kd stained_glass.png
+newmtl slate
+map_Kd slate.png

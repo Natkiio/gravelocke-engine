@@ -1,0 +1,220 @@
+/// Works out what goes in each picture: which models show, the lights near you, and the particles.
+namespace gravelocke
+
+/// Where the picture is seen from.
+pub struct View {
+    pub cam: Mat
+    /// How much you can see from top to bottom, in degrees.
+    pub angle: f32
+    pub w: f32
+    pub h: f32
+    pub time: f32
+    /// The editor can show everything bright and clear.
+    pub is_plain: bool
+    /// Nodes to highlight.
+    pub marked: Vec<u32>
+}
+
+/// What gpu.c needs to draw one picture.
+pub struct Drawing { pub frame: Vec<f32>, pub draws: Vec<f32>, pub corners: Vec<f32>, pub batches: Vec<f32> }
+
+const NEAR: f32 = 0.05
+const FAR: f32 = 500.0
+
+fn View.tall(v: View) -> f32 { std.f32.tan(v.angle * 0.5 * TO_RADIANS) }
+fn View.wide(v: View) -> f32 { v.tall() * v.w / v.h }
+
+/// Turns spots in the world into spots on the screen, as 16 numbers.
+fn View.lens(v: View) -> Vec<f32> {
+    let b = Mat { x: v.cam.x.unit(), y: v.cam.y.unit(), z: v.cam.z.unit(), at: v.cam.at }.back()
+    let (fx, fy) = (1.0 / v.wide(), 1.0 / v.tall())
+    let k = FAR / (NEAR - FAR)
+    let out: Vec<f32> = []
+    for col in [b.x, b.y, b.z, b.at] {
+        out.push(col.x * fx)
+        out.push(col.y * fy)
+        out.push(col.z * k)
+        out.push(-col.z)
+    }
+    out[14] = b.at.z * k + NEAR * k
+    out
+}
+
+fn color_of(c: u32) -> V3 { v3((c >> 16 & 255).to_f32() / 255.0, (c >> 8 & 255).to_f32() / 255.0, (c & 255).to_f32() / 255.0) }
+
+fn push_v3(mut out: Vec<f32>, v: V3, last: f32) {
+    out.push(v.x)
+    out.push(v.y)
+    out.push(v.z)
+    out.push(last)
+}
+
+@derive(Copy)
+struct Lamp { at: V3, range: f32, color: V3, gap: f32 }
+
+pub fn make_drawing(s: Scene, a: Assets, v: View) -> Drawing {
+    let places = s.places()
+    let showing = s.showing()
+    let d = Drawing { frame: v.lens(), draws: [], corners: [], batches: [] }
+    let (right, up, back) = (v.cam.x.unit(), v.cam.y.unit(), v.cam.z.unit())
+    let eye = v.cam.at
+
+    let (fog, ambient) = (v3(0.32, 0.35, 0.42), v3(0.6, 0.6, 0.6))
+    let (start, end, clouds, style): (f32, f32, f32, f32) = (40.0, 200.0, 0.0, 0.0)
+    let lamps: Vec<Lamp> = []
+    let (sun, sun_color) = (v3(0.0, 1.0, 0.0), ZERO)
+    let has_world = false
+    for i in 0..s.nodes.len() {
+        if !showing[i] { continue }
+        let n = s.nodes[i]
+        if n.kind == .World && !has_world {
+            has_world = true
+            fog = color_of(n.color)
+            ambient = color_of(n.color2).times(2.0)
+            start = n.knobs[0]
+            end = n.knobs[1]
+            clouds = n.knobs[2]
+            style = n.knobs[3]
+        } else if n.kind == .Light {
+            // Fires flicker with a few waves that never line up.
+            let t = v.time + n.id.to_f32() * 1.7
+            let wave = std.f32.sin(t * 11.0) * 0.5 + std.f32.sin(t * 17.3) * 0.3 + std.f32.sin(t * 29.1) * 0.2
+            let color = color_of(n.color).times(n.knobs[0] * (1.0 + wave * n.knobs[2] * 0.6))
+            if n.knobs[3] > 0.5 {
+                sun = places[i].z.unit()
+                sun_color = color
+            } else {
+                let gap = places[i].at.sub(eye).len() - n.knobs[1]
+                lamps.push(Lamp { at: places[i].at, range: n.knobs[1], color: color, gap: gap })
+            }
+        }
+    }
+    if v.is_plain {
+        start = 150.0
+        end = 450.0
+        clouds = 0.0
+        ambient = ambient.high(v3(0.6, 0.6, 0.62))
+        // Without a sun, a soft light from behind you shows the shapes.
+        if sun_color.len() == 0.0 {
+            sun = back.add(up).add(right.times(0.4)).unit()
+            sun_color = v3(0.45, 0.45, 0.45)
+        }
+    }
+    lamps.sort_by({ (x: Lamp, y: Lamp) -> Ordering => if x.gap < y.gap { Ordering.Less } else if x.gap > y.gap { Ordering.Greater } else { Ordering.Equal } })
+    let count = std.num.min(lamps.len(), 16)
+
+    push_v3(mut d.frame, eye, v.time)
+    push_v3(mut d.frame, fog, start)
+    push_v3(mut d.frame, ambient, end)
+    push_v3(mut d.frame, v3(v.w, v.h, style), clouds)
+    push_v3(mut d.frame, sun, count.to_f32())
+    push_v3(mut d.frame, sun_color, 0.0)
+    push_v3(mut d.frame, right, v.wide())
+    push_v3(mut d.frame, up, v.tall())
+    push_v3(mut d.frame, back.times(-1.0), 0.0)
+    push_v3(mut d.frame, fog.times(0.72), 0.0)
+    for i in 0..16u64 {
+        if i < count {
+            push_v3(mut d.frame, lamps[i].at, lamps[i].range)
+            push_v3(mut d.frame, lamps[i].color, 0.0)
+        } else {
+            push_v3(mut d.frame, ZERO, 1.0)
+            push_v3(mut d.frame, ZERO, 0.0)
+        }
+    }
+
+    let (sx, cx) = std.f32.sin_cos(std.f32.atan2(v.wide(), 1.0))
+    let (sy, cy) = std.f32.sin_cos(std.f32.atan2(v.tall(), 1.0))
+    // Many things in a row are often the same model, so remember the last one.
+    let last_node: u64 = 0
+    let last_model: Option<u64> = .None
+    for i in 0..s.nodes.len() {
+        if !showing[i] { continue }
+        let n = s.nodes[i]
+        let m = places[i]
+        if n.kind == .Model {
+            if s.nodes[last_node].kind != .Model || s.nodes[last_node].model != n.model || last_model is .None { last_model = a.model(n.model) }
+            last_node = i
+            let .Some(w) = last_model else { continue }
+            let mid = m.put(a.models[w].low.add(a.models[w].high).times(0.5))
+            let size = a.models[w].high.sub(a.models[w].low).len() * 0.5 * std.f32.max(m.x.len(), std.f32.max(m.y.len(), m.z.len()))
+            let way = mid.sub(eye)
+            let (x, y, z) = (way.dot(right), way.dot(up), -way.dot(back))
+            // Out of view, or lost in the fog.
+            if z < -size || std.f32.abs(x) * cx - z * sx > size || std.f32.abs(y) * cy - z * sy > size { continue }
+            if !v.is_plain && n.knobs[2] == 0.0 && way.len() - size > end { continue }
+            let tint = color_of(n.color)
+            let is_marked = v.marked.contains(n.id)
+            for part in a.models[w].surfaces {
+                d.draws.push(part.mesh.to_f32())
+                d.draws.push((if n.texture.is_empty() { part.picture } else { a.picture(n.texture) }).to_f32())
+                d.draws.push(n.knobs[4])
+                push_v3(mut d.draws, m.x, 0.0)
+                push_v3(mut d.draws, m.y, 0.0)
+                push_v3(mut d.draws, m.z, 0.0)
+                push_v3(mut d.draws, m.at, 1.0)
+                push_v3(mut d.draws, tint, 1.0)
+                push_v3(mut d.draws, v3(n.knobs[0], n.knobs[2], n.knobs[1]), if is_marked { 0.35 } else { 0.0 })
+            }
+        } else if n.kind == .Sprite {
+            let side = if n.knobs[1] > 0.5 { v3(right.x, 0.0, right.z).unit() } else { right }
+            let rise = if n.knobs[1] > 0.5 { v3(0.0, 1.0, 0.0) } else { up }
+            d.start_batch(a.picture(n.texture), 1, n.knobs[0], 0.0)
+            d.card(m.at.add(rise.times(m.y.len() * 0.5)), side.times(m.x.len() * 0.5), rise.times(m.y.len() * 0.5), color_of(n.color), 1.0)
+            d.end_batch()
+        } else if n.kind == .Particles {
+            d.particles(n, m, a.picture(n.texture), eye, right, up, v.time)
+        }
+    }
+    d
+}
+
+fn Drawing.start_batch(mut d: Drawing, picture: u32, kind: u64, glow: f32, unlit: f32) {
+    for x in [picture.to_f32(), kind.to_f32(), (d.corners.len() / 12).to_f32(), 0.0, glow, unlit] { d.batches.push(x) }
+}
+
+fn Drawing.end_batch(mut d: Drawing) {
+    let at = d.batches.len() - 6
+    d.batches[at + 3] = (d.corners.len() / 12).to_f32() - d.batches[at + 2]
+}
+
+/// A flat picture facing the camera.
+fn Drawing.card(mut d: Drawing, mid: V3, side: V3, rise: V3, color: V3, alpha: f32) {
+    let ps: [(f32, f32); 6] = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+    for (x, y) in ps {
+        let p = mid.add(side.times(x)).add(rise.times(y))
+        for n in [p.x, p.y, p.z, 0.0, 0.0, 0.0, x * 0.5 + 0.5, 0.5 - y * 0.5, color.x, color.y, color.z, alpha] { d.corners.push(n) }
+    }
+}
+
+/// Particles need no memory: where each one is depends only on its number and the time.
+fn Drawing.particles(mut d: Drawing, n: Node, m: Mat, picture: u32, eye: V3, right: V3, up: V3, time: f32) {
+    let (area, tall, rise, drift, grain) = (n.knobs[1], n.knobs[2], n.knobs[3], n.knobs[4], n.knobs[5])
+    let (is_glowing, fades, follows) = (n.knobs[6] > 0.5, n.knobs[7] > 0.5, n.knobs[8] > 0.5)
+    let color = color_of(n.color)
+    // Unlit, as they're too small to be worth it.
+    d.start_batch(picture, if is_glowing { 3 } else { 2 }, 0.0, 2.0)
+    for i in 0..n.knobs[0].to_u64() {
+        let (a, b, c) = (chance(i, 1), chance(i, 2), chance(i, 3))
+        let sway = v3(std.f32.sin(time * (0.6 + a) + b * 6.3), 0.0, std.f32.sin(time * (0.5 + c) + a * 6.3)).times(drift)
+        let high = std.f32.rem_euclid(b * tall + time * rise * (0.7 + c * 0.6), tall)
+        // How far through its life it is.
+        let t = if rise < 0.0 { 1.0 - high / tall } else { high / tall }
+        let p = if follows {
+            // The cloud of particles stays around the camera, but each one keeps its own place in the world.
+            v3(
+                eye.x + std.f32.rem_euclid(a * area + sway.x - eye.x, std.f32.max(area, 0.1)) - area * 0.5,
+                eye.y + std.f32.rem_euclid(high - eye.y, tall) - tall * 0.5,
+                eye.z + std.f32.rem_euclid(c * area + sway.z - eye.z, std.f32.max(area, 0.1)) - area * 0.5,
+            )
+        } else {
+            // Flames and smoke start wide at the bottom, and draw in or spread out.
+            let wide = area * (if fades && is_glowing { 1.0 - t * 0.8 } else { 1.0 })
+            m.put(v3((a - 0.5) * wide + sway.x * t, high, (c - 0.5) * wide + sway.z * t))
+        }
+        let alpha = if fades { std.f32.min(t * 8.0, 1.0) * (1.0 - t) } else { 1.0 }
+        let size = grain * 0.5 * (if fades && is_glowing { 1.0 - t * 0.6 } else { 0.7 + c * 0.6 })
+        d.card(p, right.times(size), up.times(size), color, alpha)
+    }
+    d.end_batch()
+}

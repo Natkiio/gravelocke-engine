@@ -1,0 +1,134 @@
+/// Bumping into things: moves an upright body through the solid models without going through them.
+namespace gravelocke
+
+/// Every triangle of the solid models near a spot.
+fn solid_near(s: Scene, places: [Mat], a: Assets, mid: V3, room: f32, skip: u32) -> Vec<V3> {
+    let out: Vec<V3> = []
+    let showing = s.showing()
+    for i in 0..s.nodes.len() {
+        let n = s.nodes[i]
+        if n.kind != .Model || n.knobs[3] < 0.5 || !showing[i] || n.id == skip { continue }
+        let .Some(w) = a.model(n.model) else { continue }
+        let m = places[i]
+        // The model's box, once it's been turned and moved.
+        let (low, high) = m.bounds(a.models[w].low, a.models[w].high)
+        if low.x > mid.x + room || low.y > mid.y + room || low.z > mid.z + room { continue }
+        if high.x < mid.x - room || high.y < mid.y - room || high.z < mid.z - room { continue }
+        let spots = a.models[w].spots
+        for t in 0..spots.len() / 3 {
+            let (p, q, r) = (m.put(spots[t * 3]), m.put(spots[t * 3 + 1]), m.put(spots[t * 3 + 2]))
+            let (lo, hi) = (p.low(q).low(r), p.high(q).high(r))
+            if lo.x > mid.x + room || lo.y > mid.y + room || lo.z > mid.z + room { continue }
+            if hi.x < mid.x - room || hi.y < mid.y - room || hi.z < mid.z - room { continue }
+            out.push(p)
+            out.push(q)
+            out.push(r)
+        }
+    }
+    out
+}
+
+fn Mat.bounds(m: Mat, low: V3, high: V3) -> (V3, V3) {
+    let (lo, hi) = (m.put(low), m.put(low))
+    for i in 1..8u64 {
+        let p = m.put(v3(if i & 1 == 1 { high.x } else { low.x }, if i & 2 == 2 { high.y } else { low.y }, if i & 4 == 4 { high.z } else { low.z }))
+        lo = lo.low(p)
+        hi = hi.high(p)
+    }
+    (lo, hi)
+}
+
+/// How high a step you can walk up.
+const STEP: f32 = 0.4
+
+/// Moves a body whose feet are at `from`. Gives where it ends up, and whether it stands on something.
+fn slide(solid: [V3], from: V3, by: V3, radius: f32, height: f32) -> (V3, bool) {
+    let p = from
+    let is_standing = false
+    let far = by.len()
+    // Small steps, so it can't jump through a thin wall.
+    let steps = std.num.min((far / (radius * 0.5)).to_u64() + 1, 40)
+    let part = by.times(1.0 / steps.to_f32())
+    for _ in 0..steps {
+        p = p.add(part)
+        for _ in 0..3u64 {
+            let moved = false
+            // Feel for walls at the shins and at the shoulders.
+            for up in [STEP + radius, std.f32.max(height - radius, STEP + radius)] {
+                for t in 0..solid.len() / 3 {
+                    let ball = v3(p.x, p.y + up, p.z)
+                    let gap = ball.sub(nearest_on(ball, solid[t * 3], solid[t * 3 + 1], solid[t * 3 + 2]))
+                    let n = gap.len()
+                    if n >= radius || n < 0.00001 { continue }
+                    // Walls push sideways. Floors are dealt with below.
+                    let flat = v3(gap.x, 0.0, gap.z)
+                    if flat.len() < n * 0.5 { continue }
+                    p = p.add(flat.unit().times(radius - n))
+                    moved = true
+                }
+            }
+            if !moved { break }
+        }
+        is_standing = false
+        if by.y > 0.0 { continue }
+        let floor: Option<f32> = .None
+        for t in 0..solid.len() / 3 {
+            let top = p.y + STEP
+            if hit_triangle(v3(p.x, top, p.z), v3(0.0, -1.0, 0.0), solid[t * 3], solid[t * 3 + 1], solid[t * 3 + 2]) is .Some(d) {
+                if floor is .Some(f) && f >= top - d { continue }
+                floor = .Some(top - d)
+            }
+        }
+        // Keeps the feet on the ground when walking down a slope.
+        if floor is .Some(f) && p.y - f < 0.12 {
+            p.y = f
+            is_standing = true
+        }
+    }
+    (p, is_standing)
+}
+
+/// The nearest node on a line of sight, and how far away it is.
+fn pick_node(s: Scene, a: Assets, from: V3, way: V3) -> Option<(u64, f32)> {
+    let places = s.places()
+    let showing = s.showing()
+    let best: Option<(u64, f32)> = .None
+    for i in 0..s.nodes.len() {
+        if !showing[i] { continue }
+        let n = s.nodes[i]
+        // Work in the model's own space, so its triangles don't have to move.
+        let back = places[i].back()
+        let (o, d) = (back.put(from), back.way(way))
+        let far: Option<f32> = .None
+        if n.kind == .Model {
+            let .Some(w) = a.model(n.model) else { continue }
+            if !hits_box(o, d, a.models[w].low.sub(v3(0.01, 0.01, 0.01)), a.models[w].high.add(v3(0.01, 0.01, 0.01))) { continue }
+            let spots = a.models[w].spots
+            let (one_sided, tiles) = (n.knobs[4] < 0.5, n.knobs[1])
+            let own = a.picture(n.texture)
+            for t in 0..spots.len() / 3 {
+                let (p, q, r) = (spots[t * 3], spots[t * 3 + 1], spots[t * 3 + 2])
+                let .Some(t0) = hit_triangle(o, d, p, q, r) else { continue }
+                if far is .Some(f) && f <= t0 { continue }
+                // Only count what you can see: not the backs of walls, or the holes in branches.
+                let side = q.sub(p).cross(r.sub(p))
+                if one_sided && d.dot(side) > 0.0 { continue }
+                let spot = o.add(d.times(t0))
+                let whole = std.f32.max(side.len(), 0.0000001)
+                let (kp, kq) = (r.sub(q).cross(spot.sub(q)).len() / whole, p.sub(r).cross(spot.sub(r)).len() / whole)
+                let kr = 1.0 - kp - kq
+                let ((pu, pv), (qu, qv), (ru, rv)) = (a.models[w].marks[t * 3], a.models[w].marks[t * 3 + 1], a.models[w].marks[t * 3 + 2])
+                let picture = if own != 0 { own } else { a.models[w].surfaces[a.models[w].owners[t].to_u64()].picture }
+                if a.is_hole(picture, (pu * kp + qu * kq + ru * kr) * tiles, (pv * kp + qv * kq + rv * kr) * tiles) { continue }
+                far = .Some(t0)
+            }
+        } else if n.kind == .Sprite {
+            if hits_box(o, d, v3(-0.4, 0.0, -0.4), v3(0.4, 1.0, 0.4)) { far = .Some(places[i].at.sub(from).len()) }
+        }
+        if far is .Some(f) {
+            if best is .Some((_, g)) && g <= f { continue }
+            best = .Some((i, f))
+        }
+    }
+    best
+}

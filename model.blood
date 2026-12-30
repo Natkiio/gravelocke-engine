@@ -1,0 +1,184 @@
+/// Models: the built-in shapes, and files made in Blender.
+namespace gravelocke
+
+/// Corners are 12 numbers each: position, normal, texture position and colour.
+pub struct Part { pub material: str, pub corners: Vec<f32> }
+
+@derive(Copy)
+struct Point { p: V3, n: V3, u: f32, v: f32, color: V3 }
+
+fn Part.push(mut part: Part, c: Point) {
+    for x in [c.p.x, c.p.y, c.p.z, c.n.x, c.n.y, c.n.z, c.u, c.v, c.color.x, c.color.y, c.color.z, 1.0f32] { part.corners.push(x) }
+}
+
+/// A flat four-sided face with the whole texture on it. Corners go anticlockwise from the bottom left.
+fn Part.face(mut part: Part, a: V3, b: V3, c: V3, d: V3) {
+    let n = b.sub(a).cross(d.sub(a)).unit()
+    let ps: [(V3, f32, f32); 4] = [(a, 0.0, 1.0), (b, 1.0, 1.0), (c, 1.0, 0.0), (d, 0.0, 0.0)]
+    let order: [u64; 6] = [0, 1, 2, 0, 2, 3]
+    for i in order {
+        let (p, u, v) = ps[i]
+        part.push(Point { p: p, n: n, u: u, v: v, color: ONE })
+    }
+}
+
+pub const SHAPES: [str; 7] = ["cube", "ball", "tube", "cone", "wedge", "floor", "wall"]
+
+/// Builds a shape 1 metre across that stands on the ground.
+pub fn make_shape(name: str) -> Part {
+    let part = Part { material: "", corners: [] }
+    let h: f32 = 0.5
+    let (a, b, c, d) = (v3(-h, 0.0, h), v3(h, 0.0, h), v3(h, 0.0, -h), v3(-h, 0.0, -h))
+    let up = v3(0.0, 1.0, 0.0)
+    if name == "floor" {
+        part.face(a, b, c, d)
+    } else if name == "wall" {
+        part.face(v3(-h, 0.0, 0.0), v3(h, 0.0, 0.0), v3(h, 1.0, 0.0), v3(-h, 1.0, 0.0))
+    } else if name == "wedge" {
+        part.face(a, b, c.add(up), d.add(up))
+        part.face(c, d, d.add(up), c.add(up))
+        part.face(b, c, c.add(up), b)
+        part.face(d, a, a, d.add(up))
+        part.face(d, c, b, a)
+    } else if name == "ball" || name == "tube" || name == "cone" {
+        let sides: u64 = 10
+        let rows: u64 = if name == "ball" { 6 } else { 1 }
+        for r in 0..rows {
+            for i in 0..sides {
+                let order: [(u64, u64); 6] = [(i, r), (i + 1, r), (i + 1, r + 1), (i, r), (i + 1, r + 1), (i, r + 1)]
+                for (side, row) in order {
+                    let (s, k) = std.f32.sin_cos(side.to_f32() / sides.to_f32() * std.f32.TAU)
+                    let t = row.to_f32() / rows.to_f32()
+                    let (rise, wide) = std.f32.sin_cos((t - 0.5) * std.f32.PI)
+                    let (p, n) = if name == "ball" {
+                        (v3(s * wide * h, 0.5 + rise * h, k * wide * h), v3(s * wide, rise, k * wide))
+                    } else if name == "tube" {
+                        (v3(s * h, t, k * h), v3(s, 0.0, k))
+                    } else {
+                        (v3(s * h * (1.0 - t), t, k * h * (1.0 - t)), v3(s, 0.5, k).unit())
+                    }
+                    part.push(Point { p: p, n: n, u: side.to_f32() / sides.to_f32() * 2.0, v: 1.0 - t, color: ONE })
+                }
+            }
+        }
+        if name == "ball" { return part }
+        for i in 0..sides {
+            let (s0, c0) = std.f32.sin_cos(i.to_f32() / sides.to_f32() * std.f32.TAU)
+            let (s1, c1) = std.f32.sin_cos((i + 1).to_f32() / sides.to_f32() * std.f32.TAU)
+            for end in 0..2u64 {
+                if end == 1 && name == "cone" { continue }
+                let y = end.to_f32()
+                let n = v3(0.0, y * 2.0 - 1.0, 0.0)
+                let rim: [(f32, f32); 2] = if end == 1 { [(s0, c0), (s1, c1)] } else { [(s1, c1), (s0, c0)] }
+                part.push(Point { p: v3(0.0, y, 0.0), n: n, u: 0.5, v: 0.5, color: ONE })
+                for (s, k) in rim { part.push(Point { p: v3(s * h, y, k * h), n: n, u: 0.5 + s * 0.5, v: 0.5 + k * 0.5, color: ONE }) }
+            }
+        }
+    } else {
+        part.face(a, b, b.add(up), a.add(up))
+        part.face(b, c, c.add(up), b.add(up))
+        part.face(c, d, d.add(up), c.add(up))
+        part.face(d, a, a.add(up), d.add(up))
+        part.face(a.add(up), b.add(up), c.add(up), d.add(up))
+        part.face(d, c, b, a)
+    }
+    part
+}
+
+@derive(Copy, Eq, Show)
+pub struct BadModel { pub line: u64 }
+
+/// A material from Blender: its picture, or its plain colour if it has none.
+pub struct Material { pub name: str, pub texture: str, pub color: V3 }
+
+pub fn read_materials(text: str) -> Vec<Material> {
+    let out: Vec<Material> = []
+    for raw in text.lines() {
+        let line = raw.trim()
+        let words = line.split(" ")
+        if words[0] == "newmtl" { out.push(Material { name: rest_of(line, 7), texture: "", color: ONE }) }
+        if out.is_empty() { continue }
+        let last = out.len() - 1
+        if words[0] == "map_Kd" { out[last].texture = std.path.file_name(rest_of(line, 7)) ?? "" }
+        if words[0] == "Kd" && words.len() >= 4 {
+            out[last].color = v3(std.num.parse_f32(words[1]) ?? 1.0, std.num.parse_f32(words[2]) ?? 1.0, std.num.parse_f32(words[3]) ?? 1.0)
+        }
+    }
+    out
+}
+
+/// Reads an OBJ file. There's one part for each material.
+pub fn read_model(text: str, materials: [Material]) -> Vec<Part> fails { BadModel } {
+    let parts: Vec<Part> = []
+    let points: Vec<(V3, V3)> = []
+    let spots: Vec<(f32, f32)> = []
+    let normals: Vec<V3> = []
+    let part: u64 = 0
+    let paint = ONE
+    let at: u64 = 0
+    for raw in text.lines() {
+        at += 1
+        let line = raw.trim()
+        if line.len() < 2 { continue }
+        let first = line.byte(0)
+        if first != 'v' && first != 'f' && first != 'u' { continue }
+        let words: Vec<str> = []
+        for w in line.split(" ") { if !w.is_empty() { words.push(w.clone()) } }
+        let key = words[0]
+        if key == "usemtl" {
+            let name = rest_of(line, 7)
+            paint = ONE
+            for m in materials { if m.name == name && m.texture.is_empty() { paint = m.color } }
+            let found = false
+            for i in 0..parts.len() {
+                if parts[i].material == name {
+                    part = i
+                    found = true
+                }
+            }
+            if !found {
+                parts.push(Part { material: name, corners: [] })
+                part = parts.len() - 1
+            }
+        } else if key == "v" || key == "vn" || key == "vt" {
+            let n: [f32; 6] = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]
+            for i in 1..std.num.min(words.len(), 7) { n[i - 1] = std.num.parse_f32(words[i]) catch { std.Malformed { .. } => fail BadModel { line: at } } }
+            if key == "v" {
+                points.push((v3(n[0], n[1], n[2]), v3(n[3], n[4], n[5])))
+            } else if key == "vn" {
+                normals.push(v3(n[0], n[1], n[2]))
+            } else {
+                spots.push((n[0], 1.0 - n[1]))
+            }
+        } else if key == "f" {
+            if parts.is_empty() { parts.push(Part { material: "", corners: [] }) }
+            let face: Vec<Point> = []
+            let has_normals = true
+            for i in 1..words.len() {
+                let bits = words[i].split("/")
+                let p = pick(bits[0], points.len()) ?? { fail BadModel { line: at } }
+                let (u, v) = if bits.len() > 1 && pick(bits[1], spots.len()) is .Some(k) { spots[k] } else { (0.0f32, 0.0f32) }
+                let n = if bits.len() > 2 && pick(bits[2], normals.len()) is .Some(k) {
+                    normals[k]
+                } else {
+                    has_normals = false
+                    ZERO
+                }
+                let (spot, color) = points[p]
+                face.push(Point { p: spot, n: n, u: u, v: v, color: v3(color.x * paint.x, color.y * paint.y, color.z * paint.z) })
+            }
+            for i in 2..face.len() {
+                let flat = face[1].p.sub(face[0].p).cross(face[i].p.sub(face[0].p)).unit()
+                for k in [0u64, i - 1, i] { parts[part].push(if has_normals { face[k] } else { Point { n: flat, ..face[k] } }) }
+            }
+        }
+    }
+    parts
+}
+
+/// OBJ counts from 1, or backwards from the end with numbers below 0.
+fn pick(word: str, count: u64) -> Option<u64> {
+    let n = std.num.parse_i64(word) ?? 0
+    let i = if n < 0 { count.to_i64() + n } else { n - 1 }
+    if i < 0 || i >= count.to_i64() { .None } else { .Some(i.to_u64()) }
+}

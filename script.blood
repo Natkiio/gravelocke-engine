@@ -1,0 +1,276 @@
+/// Playing a scene: runs its Lua scripts and answers what they ask.
+namespace gravelocke
+
+pub struct Play {
+    pub scene: Scene
+    pub time: f32
+    places: Vec<Mat>
+    /// Nodes whose scripts still have to start.
+    waiting: Vec<u32>
+    gone: Vec<u32>
+    pub pressed: Vec<str>
+    /// What scripts printed, and what went wrong.
+    pub notes: Vec<(bool, str)>
+    /// Notes before this one are about scripts that have been saved again since.
+    old_notes: u64
+    pub next_scene: str
+    pub wants_quit: bool
+    is_dead: bool
+}
+
+/// Starts playing a copy of a scene.
+pub fn Play.start(scene: Scene, prelude: str) -> Play needs { Lua, System } {
+    let p = Play {
+        scene: scene.clone(), time: 0.0, places: [], waiting: [], gone: [], pressed: [], notes: [], old_notes: 0, next_scene: "", wants_quit: false, is_dead: false
+    }
+    for n in p.scene.nodes { if !n.script.is_empty() { p.waiting.push(n.id) } }
+    if Lua.open(std.bytes.of_str(prelude)) == 0 {
+        p.is_dead = true
+        p.notes.push((true, given_text()))
+    }
+    p
+}
+
+/// Starts the scripts that use a file again, after it was saved.
+pub fn Play.reload(mut p: Play, path: str) {
+    p.old_notes = p.notes.len()
+    for n in p.scene.nodes { if n.script == path { p.waiting.push(n.id) } }
+}
+
+/// Moves the game on by `dt` seconds.
+pub fn Play.step(mut p: Play, a: Assets, dt: f32, dx: f32, dy: f32) needs { Lua, System, Window, std.sys.Fs } {
+    if p.is_dead { return }
+    p.time += dt
+    p.places = p.scene.places()
+    let has_updated = false
+    // Lua pauses at each question. "next" asks for its next job.
+    while true {
+        if Lua.run() == 0 {
+            p.is_dead = true
+            p.notes.push((true, "Scripts stopped: ${given_text()}"))
+            return
+        }
+        let what = lua_text(1)
+        if what != "next" {
+            p.answer(a, what)
+            continue
+        }
+        if !p.gone.is_empty() {
+            let id = p.gone.pop() ?? 0
+            say("gone")
+            Lua.answer_number(id.to_f64())
+        } else if !p.waiting.is_empty() {
+            let id = p.waiting.remove(0) ?? 0
+            let .Some(i) = p.scene.index(id) else { continue }
+            let path = p.scene.nodes[i].script.clone()
+            let code = std.sys.Fs.read_text(a.path(path)) ?? ""
+            if code.is_empty() { p.notes.push((true, "Could not read $path")) }
+            say("attach")
+            Lua.answer_number(id.to_f64())
+            say(path)
+            say(code)
+        } else if !has_updated {
+            has_updated = true
+            say("update")
+            for n in [dt, dx, dy] { Lua.answer_number(n.to_f64()) }
+        } else {
+            break
+        }
+    }
+    p.pressed.clear()
+}
+
+fn say(words: str) needs { Lua } { Lua.answer_text(std.bytes.of_str(words)) }
+
+fn answer_node(s: Scene, i: Option<u64>) needs { Lua } {
+    match i {
+        .Some(k) => Lua.answer_number(s.nodes[k].id.to_f64())
+        .None => Lua.answer_nothing()
+    }
+}
+
+fn lua_f32(i: i32) -> f32 needs { Lua } { Lua.number(i).to_f32() }
+
+/// Answers one question. Every question gets an answer, even if the node has gone.
+fn Play.answer(mut p: Play, a: Assets, what: str) needs { Lua, System, Window } {
+    if what == "print" {
+        p.notes.push((false, lua_text(2)))
+        Lua.answer_nothing()
+        return
+    }
+    if what == "error" {
+        p.notes.push((true, lua_text(3)))
+        Lua.answer_nothing()
+        return
+    }
+    if what == "key" {
+        Lua.answer_number(Window.is_held(std.bytes.of_str(lua_text(2))).to_f64())
+        return
+    }
+    if what == "pressed" {
+        let name = lua_text(2)
+        Lua.answer_number(if p.pressed.contains(name) { 1.0 } else { 0.0 })
+        return
+    }
+    if what == "scene" {
+        p.next_scene = lua_text(2)
+        Lua.answer_nothing()
+        return
+    }
+    if what == "quit" {
+        p.wants_quit = true
+        Lua.answer_nothing()
+        return
+    }
+    let id = std.num.max(Lua.number(2), 0.0).to_u32()
+    if what == "find" {
+        let name = lua_text(3)
+        let top: Option<u64> = if id == 0 { .Some(0) } else { p.scene.index(id) }
+        answer_node(p.scene, if top is .Some(t) { p.scene.find(t, name) } else { .None })
+        return
+    }
+    let .Some(i) = p.scene.index(id) else {
+        Lua.answer_nothing()
+        return
+    }
+    if what == "get" {
+        p.answer_get(i, lua_text(3))
+    } else if what == "set" {
+        p.set(i, lua_text(3))
+        Lua.answer_nothing()
+    } else if what == "parent" {
+        answer_node(p.scene, p.scene.parent(i))
+    } else if what == "children" {
+        let out = ""
+        for j in i + 1..p.scene.end(i) { if p.scene.nodes[j].depth == p.scene.nodes[i].depth + 1 { out.push("${p.scene.nodes[j].id} ") } }
+        say(out)
+    } else if what == "remove" {
+        if i > 0 { for n in p.scene.take(i) { p.gone.push(n.id) } }
+        Lua.answer_nothing()
+    } else if what == "copy" {
+        if i == 0 {
+            Lua.answer_nothing()
+            return
+        }
+        let new = p.scene.twin(i)
+        let j = p.scene.index(new) ?? 0
+        for k in j..p.scene.end(j) { if !p.scene.nodes[k].script.is_empty() { p.waiting.push(p.scene.nodes[k].id) } }
+        p.places = p.scene.places()
+        Lua.answer_number(new.to_f64())
+    } else if what == "distance" || what == "look_at" {
+        let .Some(j) = p.scene.index(std.num.max(Lua.number(3), 0.0).to_u32()) else {
+            Lua.answer_number(0.0)
+            return
+        }
+        let way = p.scene.place_of(j).at.sub(p.scene.place_of(i).at)
+        if what == "look_at" {
+            p.scene.nodes[i].rot = v3(std.f32.atan2(way.y, std.f32.hypot(way.x, way.z)) * TO_DEGREES, std.f32.atan2(-way.x, -way.z) * TO_DEGREES, 0.0)
+        }
+        Lua.answer_number(way.len().to_f64())
+    } else if what == "move" {
+        let by = v3(lua_f32(3), lua_f32(4), lua_f32(5))
+        let (radius, height) = (std.f32.clamp(lua_f32(6), 0.05, 5.0), std.f32.clamp(lua_f32(7), 0.1, 20.0))
+        if !std.f32.is_finite(by.len()) || p.places.len() != p.scene.nodes.len() {
+            Lua.answer_number(0.0)
+            return
+        }
+        let from = p.scene.place_of(i).at
+        let solid = solid_near(p.scene, p.places, a, from.add(by.times(0.5)), by.len() * 0.5 + radius + height + STEP, id)
+        let (to, is_standing) = slide(solid, from, by, radius, height)
+        let shift = if p.scene.parent(i) is .Some(over) { p.scene.place_of(over).back().way(to.sub(from)) } else { to.sub(from) }
+        p.scene.nodes[i].at = p.scene.nodes[i].at.add(shift)
+        Lua.answer_number(if is_standing { 1.0 } else { 0.0 })
+    } else {
+        Lua.answer_nothing()
+    }
+}
+
+/// Where one node really is.
+fn Scene.place_of(s: Scene, i: u64) -> Mat {
+    let n = s.nodes[i]
+    let own = placed(n.at, n.rot, n.scale)
+    if s.parent(i) is .Some(over) { s.place_of(over).then(own) } else { own }
+}
+
+/// Lua gets two things: 1 for a number, 2 for yes or no, or 3 for text, and then the value.
+fn Play.answer_get(p: Play, i: u64, key: str) needs { Lua } {
+    let n = p.scene.nodes[i]
+    if key == "name" || key == "model" || key == "text" || key == "texture" || key == "script" {
+        Lua.answer_number(3.0)
+        say(if key == "name" { n.name } else if key == "texture" { n.texture } else if key == "script" { n.script } else { n.model })
+        return
+    }
+    if key == "visible" {
+        Lua.answer_number(2.0)
+        Lua.answer_number(if n.is_visible { 1.0 } else { 0.0 })
+        return
+    }
+    let list = knob_list(n.kind)
+    for k in 0..list.len() {
+        if list[k].name != key { continue }
+        Lua.answer_number(if list[k].is_switch { 2.0 } else { 1.0 })
+        Lua.answer_number(n.knobs[k].to_f64())
+        return
+    }
+    Lua.answer_number(1.0)
+    let x: f32 = match place_word(key) {
+        .Some((0, k)) => n.at.part(k)
+        .Some((1, k)) => n.rot.part(k)
+        .Some((_, k)) => n.scale.part(k)
+        .None => 0.0
+    }
+    Lua.answer_number(if key == "color" { n.color.to_f64() } else if key == "light_color" { n.color2.to_f64() } else { x.to_f64() })
+}
+
+/// What a word like "x" or "turn" means: 0 place, 1 turn or 2 size, and which part of it.
+fn place_word(key: str) -> Option<(u64, u64)> {
+    let words: [str; 10] = ["x", "y", "z", "pitch", "turn", "roll", "width", "height", "depth", "size"]
+    for i in 0..10u64 { if words[i] == key { return if i == 9 { .Some((2, 0)) } else { .Some((i / 3, i % 3)) } } }
+    .None
+}
+
+fn Play.set(mut p: Play, i: u64, key: str) needs { Lua, System } {
+    if key == "name" {
+        p.scene.nodes[i].name = lua_text(4)
+        return
+    }
+    if key == "model" || key == "text" {
+        p.scene.nodes[i].model = lua_text(4)
+        return
+    }
+    if key == "texture" {
+        p.scene.nodes[i].texture = lua_text(4)
+        return
+    }
+    let x = lua_f32(4)
+    if !std.f32.is_finite(x) { return }
+    if key == "visible" {
+        p.scene.nodes[i].is_visible = x != 0.0
+        return
+    }
+    if key == "color" || key == "light_color" {
+        let c = std.f32.clamp(x, 0.0, 16777215.0).to_u32()
+        if key == "color" { p.scene.nodes[i].color = c } else { p.scene.nodes[i].color2 = c }
+        return
+    }
+    if key == "size" {
+        p.scene.nodes[i].scale = v3(x, x, x)
+        return
+    }
+    match place_word(key) {
+        .Some((0, k)) => p.scene.nodes[i].at = p.scene.nodes[i].at.with_part(k, x)
+        .Some((1, k)) => p.scene.nodes[i].rot = p.scene.nodes[i].rot.with_part(k, x)
+        .Some((_, k)) => p.scene.nodes[i].scale = p.scene.nodes[i].scale.with_part(k, x)
+        .None => {
+            let list = knob_list(p.scene.nodes[i].kind)
+            for k in 0..list.len() { if list[k].name == key { p.scene.nodes[i].set_knob(k, x) } }
+        }
+    }
+}
+
+/// The camera to look through: the first one that shows.
+pub fn Scene.camera(s: Scene) -> Option<(Mat, f32)> {
+    let showing = s.showing()
+    for i in 0..s.nodes.len() { if s.nodes[i].kind == .Camera && showing[i] { return .Some((s.place_of(i), s.nodes[i].knobs[0])) } }
+    .None
+}

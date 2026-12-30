@@ -1,0 +1,174 @@
+/// Points, directions and placements. X is right, Y is up, and things face along -Z, as in Godot.
+namespace gravelocke
+
+@derive(Copy, Eq)
+pub struct V3 { pub x: f32, pub y: f32, pub z: f32 }
+
+pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x: x, y: y, z: z } }
+
+const ZERO: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+const ONE: V3 = V3 { x: 1.0, y: 1.0, z: 1.0 }
+
+fn V3.add(a: V3, b: V3) -> V3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+fn V3.sub(a: V3, b: V3) -> V3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+fn V3.times(a: V3, k: f32) -> V3 { v3(a.x * k, a.y * k, a.z * k) }
+fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+fn V3.cross(a: V3, b: V3) -> V3 { v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+fn V3.len(a: V3) -> f32 { std.f32.sqrt(a.dot(a)) }
+
+fn V3.unit(a: V3) -> V3 {
+    let n = a.len()
+    if n < 0.000001 { ZERO } else { a.times(1.0 / n) }
+}
+
+fn V3.low(a: V3, b: V3) -> V3 { v3(std.f32.min(a.x, b.x), std.f32.min(a.y, b.y), std.f32.min(a.z, b.z)) }
+fn V3.high(a: V3, b: V3) -> V3 { v3(std.f32.max(a.x, b.x), std.f32.max(a.y, b.y), std.f32.max(a.z, b.z)) }
+
+/// One of x, y and z, by number.
+fn V3.part(a: V3, i: u64) -> f32 { if i == 0 { a.x } else if i == 1 { a.y } else { a.z } }
+
+fn V3.with_part(a: V3, i: u64, n: f32) -> V3 {
+    if i == 0 { v3(n, a.y, a.z) } else if i == 1 { v3(a.x, n, a.z) } else { v3(a.x, a.y, n) }
+}
+
+/// Where something is, which way it's turned and how big it is: three arrows and a spot.
+@derive(Copy)
+pub struct Mat { pub x: V3, pub y: V3, pub z: V3, pub at: V3 }
+
+const HERE: Mat = Mat {
+    x: V3 { x: 1.0, y: 0.0, z: 0.0 }, y: V3 { x: 0.0, y: 1.0, z: 0.0 }, z: V3 { x: 0.0, y: 0.0, z: 1.0 }, at: V3 { x: 0.0, y: 0.0, z: 0.0 },
+}
+
+/// A direction, turned and stretched.
+fn Mat.way(m: Mat, p: V3) -> V3 {
+    v3(m.x.x * p.x + m.y.x * p.y + m.z.x * p.z, m.x.y * p.x + m.y.y * p.y + m.z.y * p.z, m.x.z * p.x + m.y.z * p.y + m.z.z * p.z)
+}
+
+/// A spot, moved to where it belongs.
+fn Mat.put(m: Mat, p: V3) -> V3 { m.way(p).add(m.at) }
+
+/// `b` inside `a`.
+fn Mat.then(a: Mat, b: Mat) -> Mat { Mat { x: a.way(b.x), y: a.way(b.y), z: a.way(b.z), at: a.put(b.at) } }
+
+/// The opposite of `put`.
+fn Mat.back(m: Mat) -> Mat {
+    let (a, b, c) = (m.y.cross(m.z), m.z.cross(m.x), m.x.cross(m.y))
+    let d = m.x.dot(a)
+    let k = if std.f32.abs(d) < 0.0000001 { 0.0 } else { 1.0 / d }
+    let r = Mat {
+        x: v3(a.x * k, b.x * k, c.x * k)
+        y: v3(a.y * k, b.y * k, c.y * k)
+        z: v3(a.z * k, b.z * k, c.z * k)
+        at: ZERO
+    }
+    Mat { at: r.way(m.at).times(-1.0), ..r }
+}
+
+const TO_RADIANS: f32 = 0.017453292
+const TO_DEGREES: f32 = 57.29578
+
+/// Turning, from degrees: roll first, then pitch, then turn.
+fn turned(rot: V3) -> Mat {
+    let (sx, cx) = std.f32.sin_cos(rot.x * TO_RADIANS)
+    let (sy, cy) = std.f32.sin_cos(rot.y * TO_RADIANS)
+    let (sz, cz) = std.f32.sin_cos(rot.z * TO_RADIANS)
+    Mat {
+        x: v3(cy * cz + sy * sx * sz, cx * sz, -sy * cz + cy * sx * sz)
+        y: v3(-cy * sz + sy * sx * cz, cx * cz, sy * sz + cy * sx * cz)
+        z: v3(sy * cx, -sx, cy * cx)
+        at: ZERO
+    }
+}
+
+fn placed(at: V3, rot: V3, scale: V3) -> Mat {
+    let m = turned(rot)
+    Mat { x: m.x.times(scale.x), y: m.y.times(scale.y), z: m.z.times(scale.z), at: at }
+}
+
+/// The degrees that `turned` would need to make this.
+fn Mat.degrees(m: Mat) -> V3 {
+    let (x, y, z) = (m.x.unit(), m.y.unit(), m.z.unit())
+    let sx = std.f32.clamp(-z.y, -1.0, 1.0)
+    if std.f32.abs(sx) > 0.9999 {
+        // Looking straight up or down, turn and roll are the same thing.
+        return v3(std.f32.asin(sx) * TO_DEGREES, std.f32.atan2(-x.z, x.x) * TO_DEGREES, 0.0)
+    }
+    v3(std.f32.asin(sx) * TO_DEGREES, std.f32.atan2(z.x, z.z) * TO_DEGREES, std.f32.atan2(x.y, y.y) * TO_DEGREES)
+}
+
+/// The turn that spins things by some degrees around a direction.
+fn spin(around: V3, degrees: f32) -> Mat {
+    let a = around.unit()
+    let (s, c) = std.f32.sin_cos(degrees * TO_RADIANS)
+    let arrows: [V3; 3] = [HERE.x, HERE.y, HERE.z]
+    for i in 0..3u64 {
+        let p = arrows[i]
+        arrows[i] = p.times(c).add(a.cross(p).times(s)).add(a.times(a.dot(p) * (1.0 - c)))
+    }
+    Mat { x: arrows[0], y: arrows[1], z: arrows[2], at: ZERO }
+}
+
+/// How far along a line of sight it meets a triangle.
+fn hit_triangle(from: V3, way: V3, a: V3, b: V3, c: V3) -> Option<f32> {
+    let (e, f) = (b.sub(a), c.sub(a))
+    let p = way.cross(f)
+    let d = e.dot(p)
+    if std.f32.abs(d) < 0.0000001 { return .None }
+    let s = from.sub(a)
+    let u = s.dot(p) / d
+    if u < 0.0 || u > 1.0 { return .None }
+    let q = s.cross(e)
+    let v = way.dot(q) / d
+    if v < 0.0 || u + v > 1.0 { return .None }
+    let t = f.dot(q) / d
+    if t > 0.0001 { .Some(t) } else { .None }
+}
+
+/// Does a line of sight pass through a box?
+fn hits_box(from: V3, way: V3, low: V3, high: V3) -> bool {
+    let near: f32 = 0.0
+    let far: f32 = 1000000.0
+    for i in 0..3u64 {
+        let (o, d) = (from.part(i), way.part(i))
+        if std.f32.abs(d) < 0.0000001 {
+            if o < low.part(i) || o > high.part(i) { return false }
+            continue
+        }
+        let (a, b) = ((low.part(i) - o) / d, (high.part(i) - o) / d)
+        near = std.f32.max(near, std.f32.min(a, b))
+        far = std.f32.min(far, std.f32.max(a, b))
+    }
+    near <= far
+}
+
+/// The spot on a triangle that is closest to `p`.
+fn nearest_on(p: V3, a: V3, b: V3, c: V3) -> V3 {
+    let (ab, ac, ap) = (b.sub(a), c.sub(a), p.sub(a))
+    let (d1, d2) = (ab.dot(ap), ac.dot(ap))
+    if d1 <= 0.0 && d2 <= 0.0 { return a }
+    let bp = p.sub(b)
+    let (d3, d4) = (ab.dot(bp), ac.dot(bp))
+    if d3 >= 0.0 && d4 <= d3 { return b }
+    let vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 { return a.add(ab.times(d1 / std.f32.max(d1 - d3, 0.0000001))) }
+    let cp = p.sub(c)
+    let (d5, d6) = (ab.dot(cp), ac.dot(cp))
+    if d6 >= 0.0 && d5 <= d6 { return c }
+    let vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 { return a.add(ac.times(d2 / std.f32.max(d2 - d6, 0.0000001))) }
+    let va = d3 * d6 - d5 * d4
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
+        return b.add(c.sub(b).times((d4 - d3) / std.f32.max(d4 - d3 + d5 - d6, 0.0000001)))
+    }
+    let k = 1.0 / std.f32.max(va + vb + vc, 0.0000001)
+    a.add(ab.times(vb * k)).add(ac.times(vc * k))
+}
+
+/// A steady random number from 0 to 1, always the same for the same two numbers.
+@overflow(wrap)
+fn chance(a: u64, b: u64) -> f32 {
+    let h = (a * 374761393 + b * 668265263 + 1442695041) & 0xFFFFFFFF
+    h = ((h ^ h >> 13) * 1274126177) & 0xFFFFFFFF
+    h = ((h ^ h >> 16) * 2246822519) & 0xFFFFFFFF
+    ((h ^ h >> 13) & 0xFFFFFF).to_f32() / 16777216.0
+}

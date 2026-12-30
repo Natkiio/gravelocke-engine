@@ -1,0 +1,161 @@
+namespace gravelocke
+
+fn some_scene(mut random: std.Tape) -> Scene {
+    let s = Scene.new()
+    for _ in 0..random.pick(12) + 2 {
+        let n = new_node(s.fresh(), KINDS[random.pick(8)])
+        n.name = "Thing ${random.pick(9)}"
+        n.at = v3(random.pick(200).to_f32() * 0.1 - 10.0, random.pick(90).to_f32() / 7.0, random.pick(200).to_f32() * 0.1 - 10.0)
+        n.rot = v3(random.pick(160).to_f32() - 80.0, random.pick(360).to_f32(), random.pick(100).to_f32() - 50.0)
+        n.color = random.pick(0x1000000).to_u32()
+        n.is_visible = random.pick(4) > 0
+        n.set_knob(random.pick(10), random.pick(50).to_f32() / 3.0)
+        if random.pick(3) == 0 { n.script = "scripts/a.lua" }
+        let part: Vec<Node> = []
+        part.push(move n)
+        let _ = s.insert(random.pick(s.nodes.len()), move part)
+    }
+    s
+}
+
+fn is_sound(s: Scene) -> bool {
+    if s.nodes.is_empty() || s.nodes[0].depth != 0 { return false }
+    for i in 1..s.nodes.len() { if s.nodes[i].depth == 0 || s.nodes[i].depth > s.nodes[i - 1].depth + 1 { return false } }
+    true
+}
+
+fn no_assets() -> Assets { Assets { folder: "", files: [], models: [], pictures: [], troubles: [] } }
+
+/// A model without the graphics card.
+fn flat_model(name: str, spots: [V3], picture: u32) -> Model {
+    let m = Model { name: name.clone(), surfaces: [], spots: [], marks: [], owners: [], low: v3(1.0e9, 1.0e9, 1.0e9), high: v3(-1.0e9, -1.0e9, -1.0e9) }
+    m.surfaces.push(Surface { mesh: 0, texture: "", picture: picture })
+    for i in 0..spots.len() {
+        m.spots.push(spots[i])
+        m.marks.push(if i % 3 == 0 { (0.0f32, 0.0f32) } else if i % 3 == 1 { (1.0f32, 0.0f32) } else { (0.0f32, 1.0f32) })
+        if i % 3 == 0 { m.owners.push(0) }
+        m.low = m.low.low(spots[i])
+        m.high = m.high.high(spots[i])
+    }
+    m
+}
+
+test "a saved scene opens just the same" (seed: u64, mut random: std.Tape) {
+    let s = some_scene(mut random)
+    let text = write_scene(s)
+    match (try read_scene(text)) {
+        .Ok(t) => {
+            assert t.nodes.len() == s.nodes.len()
+            assert write_scene(t) == text
+        }
+        .Err(_) => assert false
+    }
+}
+
+test "broken scene files are refused, not half read" {
+    for text in ["", "at 1 2 3", "[Node] 1 Top", "[Node] 0 Top\n[Rocket] 1 X", "[Node] 0 Top\n[Node] 2 Deep", "[Node] 0 Top\nat 1 2", "[Node] 0 Top\nat a b c"] {
+        assert (try read_scene(text)) is .Err(_)
+    }
+}
+
+test "undo goes all the way back, whatever you did" (seed: u64, mut random: std.Tape) {
+    let e = Editor.new(some_scene(mut random), "a.scene")
+    let before = write_scene(e.scene)
+    let a = no_assets()
+    for _ in 0..random.pick(12) {
+        e.select(e.scene.nodes[random.pick(e.scene.nodes.len())].id, random.pick(3) == 0)
+        match random.pick(6) {
+            0 => e.delete()
+            1 => e.duplicate()
+            2 => e.move_inside(e.scene.nodes[random.pick(e.scene.nodes.len())].id, random.pick(2) == 0)
+            3 => e.add(menu_node(random.pick(MENU.len())), v3(1.0, 2.0, 3.0))
+            4 => e.use_file("scripts/b.lua")
+            _ => e.press(a, KEY_DELETE)
+        }
+        assert is_sound(e.scene)
+    }
+    let after = write_scene(e.scene)
+    let steps = e.past.len()
+    for _ in 0..steps { e.undo() }
+    assert write_scene(e.scene) == before
+    for _ in 0..steps { e.redo() }
+    assert write_scene(e.scene) == after
+}
+
+test "a node stays where it is when it's put inside another" (seed: u64, mut random: std.Tape) {
+    let e = Editor.new(some_scene(mut random), "a.scene")
+    let i = random.pick(e.scene.nodes.len())
+    let id = e.scene.nodes[i].id
+    let old = e.scene.place_of(i)
+    e.select(id, false)
+    e.move_inside(e.scene.nodes[random.pick(e.scene.nodes.len())].id, random.pick(2) == 0)
+    let new = e.scene.place_of(e.scene.index(id) ?? 0)
+    assert new.at.sub(old.at).len() < 0.02
+    assert new.x.sub(old.x).len() < 0.02 && new.y.sub(old.y).len() < 0.02 && new.z.sub(old.z).len() < 0.02
+}
+
+test "you can't walk through a wall, however fast" (seed: u64, mut random: std.Tape) {
+    // A wall at z = -5 and a floor.
+    let solid = [
+        v3(-20.0, 0.0, -5.0), v3(20.0, 0.0, -5.0), v3(20.0, 9.0, -5.0), v3(-20.0, 0.0, -5.0), v3(20.0, 9.0, -5.0), v3(-20.0, 9.0, -5.0),
+        v3(-20.0, 0.0, 20.0), v3(20.0, 0.0, 20.0), v3(20.0, 0.0, -20.0), v3(-20.0, 0.0, 20.0), v3(20.0, 0.0, -20.0), v3(-20.0, 0.0, -20.0),
+    ]
+    let p = v3(0.0, 0.0, 0.0)
+    let stands = false
+    for _ in 0..60 {
+        let by = v3((random.pick(100).to_f32() - 50.0) / 200.0, -0.05, -(random.pick(100).to_f32()) / 60.0)
+        let (q, on) = slide(solid, p, by, 0.3, 1.6)
+        p = q
+        stands = on
+        if std.f32.abs(p.x) > 15.0 { break }
+    }
+    assert p.z > -4.75
+    assert stands && std.f32.abs(p.y) < 0.001
+}
+
+test "clicks go through holes in pictures and the backs of walls" {
+    let a = no_assets()
+    let front = [v3(-2.0, -2.0, 0.0), v3(2.0, -2.0, 0.0), v3(0.0, 3.0, 0.0)]
+    a.models.push(flat_model("leaf", front, 7))
+    a.models.push(flat_model("wall", front, 0))
+    a.pictures.push(Picture { name: "leaf.png", id: 7, holes: Vec.zeroed_u8(4096) })
+    let s = Scene.new()
+    for (name, z) in [("leaf", 5.0f32), ("wall", 0.0f32)] {
+        let n = new_node(s.fresh(), .Model)
+        n.model = name.clone()
+        n.at = v3(0.0, 0.0, z)
+        s.nodes.push(move n)
+    }
+    let hit = pick_node(s, a, v3(0.0, 0.0, 10.0), v3(0.0, 0.0, -1.0))
+    assert hit is .Some((2, _))
+    assert pick_node(s, a, v3(0.0, 0.0, -10.0), v3(0.0, 0.0, 1.0)) is .None
+    for x in mut a.pictures[0].holes { x = 255 }
+    assert pick_node(s, a, v3(0.0, 0.0, 10.0), v3(0.0, 0.0, -1.0)) is .Some((1, _))
+}
+
+test "a copy gets the next free name" {
+    let s = Scene.new()
+    for name in ["Cross", "Cross 2", "Cross 4"] {
+        let n = new_node(s.fresh(), .Node)
+        n.name = name.clone()
+        s.nodes.push(move n)
+    }
+    assert s.free_name("Cross 2") == "Cross 3"
+    assert s.free_name("Tree") == "Tree"
+}
+
+test "typing a number in the inspector" {
+    let e = Editor.new(starter_scene(), "a.scene")
+    let a = no_assets()
+    e.select(e.scene.nodes[2].id, false)
+    e.start_typing(.Field(.Place { which: 0, part: 1 }), "")
+    for c in [50u32, 46, 53] { e.press(a, TYPED | c) }
+    e.press(a, KEY_ENTER)
+    assert e.scene.nodes[2].at.y == 2.5
+    // Nonsense changes nothing.
+    e.start_typing(.Field(.Place { which: 0, part: 1 }), "banana")
+    e.press(a, KEY_ENTER)
+    assert e.scene.nodes[2].at.y == 2.5
+    e.undo()
+    assert e.scene.nodes[2].at.y != 2.5
+}
