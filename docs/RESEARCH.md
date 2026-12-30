@@ -1,5 +1,7 @@
 # Gravelocke: research and a small path to version 0.01
 
+> Section 4 is about the first version of Gravelocke, which is kept under the tag `first-try`.
+
 > **About this report.** Researched by Codex on 30 December 2026. Claude then checked it against the code and the sources:
 > every claim about our code that was looked up held true, and 34 of its 39 links opened. Five would not open for
 > an automated check (psx.wiki, psdevwiki.com and gameenginebook.com), so facts that rest only on those are unconfirmed.
@@ -138,7 +140,7 @@ SPU2 increased sound memory to **2 MiB** and voices to **48**. Actual image size
 
 ## 4. How Gravelocke compares
 
-The current renderer already captures the strongest visible ingredients. Its behaviour is directly inspectable in [the shaders](../native/shaders.h), [draw preparation](../render.blood) and [GPU code](../native/gpu.c).
+The current renderer already captures the strongest visible ingredients. Its behaviour is directly inspectable in [the shaders](https://github.com/Natkiio/gravelocke-engine/blob/first-try/native/shaders.h), [draw preparation](https://github.com/Natkiio/gravelocke-engine/blob/first-try/render.blood) and [GPU code](https://github.com/Natkiio/gravelocke-engine/blob/first-try/native/gpu.c).
 
 | Current behaviour | Assessment and action |
 |---|---|

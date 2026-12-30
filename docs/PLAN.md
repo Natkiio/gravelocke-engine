@@ -10,10 +10,11 @@ anywhere, quit, load that save and find everything as they left it.
 
 For the short version, see [OVERVIEW.md](OVERVIEW.md). The reasons are in [RESEARCH.md](RESEARCH.md).
 
-## What we already have
+## Starting from nothing
 
-A node tree and editor with undo, still models from Blender, textures, colours, fog, lights and particles, the PS1 look,
-Lua scripts that reload while you play, and walking that can't go through solid models.
+This plan was written when a first version of the engine and editor existed. We've since started again. The features and
+their order still stand, but the window, the 3D drawing, the nodes, the editor and Lua have to be built before step 2. We
+still have to agree on those steps.
 
 ## What 0.01 adds
 
@@ -81,14 +82,14 @@ saves still load: nodes that are new or gone are skipped.
 
 Each step ends with something you can try in the graveyard. A step isn't done until its test passes and you've played it.
 
-### 1. Prove we can export (done, 30 December 2026)
-`tools/export.sh` turns a game into a Mac app. The graveyard, as an app, ran on a clean virtual Mac with macOS 14.8 and none
-of our tools.
-- Games work on macOS 14.4 and newer. That's the oldest Blood can build for.
-- SDL and LuaJIT are inside the program, built by `tools/build_libs.sh`.
-- LuaJIT's fast mode gets an app killed under Apple's stricter signing, so we use its normal mode, everywhere. That also
-  lets us stop scripts that never end.
-- Not tried yet: a real older Mac, and Apple's paid signing.
+### 1. Prove we can export
+Do this early, while there's little to go wrong.
+
+**Done when:** an almost empty game opens as an app on a clean Mac.
+
+What the first try taught us:
+- Homebrew's SDL and LuaJIT only work on the version of macOS they were installed on. Build our own, for macOS 14.4 and newer.
+- LuaJIT's fast mode gets a signed app killed. Use its normal mode, which also lets us stop scripts that never end.
 
 ### 2. Steady time and controls
 - Run the game 60 times a second, whatever the screen does, so jumps and doors behave the same on every Mac.
@@ -145,15 +146,13 @@ By now we'll have used it for six steps and will know what annoys us.
 
 **Done when:** the exported graveyard passes the test at the top of this page, on a Mac without our tools.
 
-## Small fixes to the look
+## Getting the look right
 
-To fit in along the way. The research found these, and they were confirmed in the code.
-- Smoke isn't drawn from back to front, so it can look wrong where it overlaps.
-- Light is slightly wrong on models that are stretched more one way than another.
-- The PS1 texture wobble is missing on smoke, fire and sprites.
-- The lightest white is a little grey (248 instead of 255).
-
-Being exact about PS1 memory limits, palettes and sorting glitches isn't worth it. You wouldn't see the difference.
+Mistakes the first try made:
+- Smoke wasn't drawn from back to front, so it looked wrong where it overlapped.
+- Light was slightly wrong on models stretched more one way than another.
+- Smoke, fire and sprites didn't have the PS1 texture wobble.
+- The lightest white was a little grey (248 instead of 255).
 
 ## Not in 0.01
 

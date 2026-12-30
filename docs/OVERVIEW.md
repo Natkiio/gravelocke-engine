@@ -3,10 +3,6 @@
 **A simpler Godot for making PS1 and PS2 style 3D games.** You build with nodes in an editor, bring in models from
 Blender, write the rules in Lua, press Play, and export a game that other people can play.
 
-| The editor | The same scene, playing |
-| --- | --- |
-| ![The editor](pictures/editor.png) | ![The game](pictures/game.png) |
-
 ## How the pieces fit
 
 ```mermaid
@@ -32,22 +28,11 @@ The editor and the game share the same engine, so what you see when you press Pl
 
 ## Where we are
 
-| | Works now | Coming in 0.01 |
-| --- | --- | --- |
-| **Building** | Node tree, inspector, move, turn, resize, undo | Box edges you can drag, a screen view for menus, a start screen |
-| **Files** | Still models from Blender, textures, scenes | Sounds |
-| **Look** | PS1 look, fog, lights, fire, snow, smoke | A few small fixes |
-| **Scripts** | Lua that reloads while you play | Triggers, "use this", doors that move |
-| **Collision** | Walking that solid models stop | Invisible walls, moving things that block you |
-| **Sound** | | Near and far sounds, music, volumes |
-| **Menus** | Words on the screen | Buttons, pictures, title, pause, settings |
-| **Saving** | | Save anywhere, quick save, autosave |
-| **Controls** | Keyboard and mouse | Controllers, named actions |
-| **Sharing** | Export as a Mac app, with a script | A button for it, an icon |
+At the beginning. Nothing is built yet.
 
 ## The road to 0.01
 
-- [x] 1. Prove we can export
+- [ ] 1. Prove we can export
 - [ ] 2. Steady time and controls
 - [ ] 3. Collision, triggers and interacting
 - [ ] 4. Sound
