@@ -10,6 +10,10 @@ extern service Lua {
     fn load(node: u32, file: [u8], source: [u8]) -> i32 = "script_load"
     /// Gives 2 if a script printed something.
     fn run(seconds: f32, mut numbers: [f32]) -> i32 = "script_run"
+    /// Tells a script where its Body went: its place, its velocity, and 1 if it's standing.
+    fn body(node: u32, numbers: [f32]) = "script_body"
+    /// Tells an Area's script that a Body came in, or went out.
+    fn touch(area: u32, body: u32, is_in: i32) -> i32 = "script_touch"
     fn words(mut out: [u8]) -> u64 = "script_words"
 }
 
@@ -26,23 +30,31 @@ fn lua_words() -> str needs { Lua } {
 fn Scene.numbers(s: Scene) -> Vec<f32> {
     let out: Vec<f32> = []
     for n in s.nodes {
-        for v in [n.at, n.turn, n.size, n.color] { for x in [v.x, v.y, v.z] { out.push(x) } }
-        out.push(n.power)
-        out.push(n.reach)
+        for v in [n.at, n.turn, n.size, n.color, n.velocity] { for x in [v.x, v.y, v.z] { out.push(x) } }
+        for x in [n.power, n.reach, n.tall, n.wide, if n.is_solid { 1.0 } else { 0.0 }, if n.is_visible { 1.0 } else { 0.0 }] { out.push(x) }
     }
     out
 }
 
+/// How many numbers each node has.
+const EACH: u64 = 21
+
 fn Scene.set_numbers(mut s: Scene, numbers: [f32]) {
     for i in 0..s.nodes.len() {
-        let three = [v3(0.0, 0.0, 0.0); 4]
-        for j in 0..4u64 { three[j] = v3(numbers[i * 14 + j * 3], numbers[i * 14 + j * 3 + 1], numbers[i * 14 + j * 3 + 2]) }
+        let from = i * EACH
+        let three = [v3(0.0, 0.0, 0.0); 5]
+        for j in 0..5u64 { three[j] = v3(numbers[from + j * 3], numbers[from + j * 3 + 1], numbers[from + j * 3 + 2]) }
         s.nodes[i].at = three[0]
         s.nodes[i].turn = three[1]
         s.nodes[i].size = three[2]
         s.nodes[i].color = three[3]
-        s.nodes[i].power = numbers[i * 14 + 12]
-        s.nodes[i].reach = numbers[i * 14 + 13]
+        s.nodes[i].velocity = three[4]
+        s.nodes[i].power = numbers[from + 15]
+        s.nodes[i].reach = numbers[from + 16]
+        s.nodes[i].tall = numbers[from + 17]
+        s.nodes[i].wide = numbers[from + 18]
+        s.nodes[i].is_solid = numbers[from + 19] != 0.0
+        s.nodes[i].is_visible = numbers[from + 20] != 0.0
         s.nodes[i].tidy()
     }
 }

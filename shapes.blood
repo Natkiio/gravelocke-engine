@@ -31,14 +31,14 @@ fn light_at(lamps: [Lamp], at: V3, front: V3) -> V3 {
 /// Makes one big list of triangles out of all the models.
 fn Scene.mesh(s: Scene) -> Mesh {
     let out = Mesh { corners: [], owners: [] }
-    let places = s.places()
+    let (places, shown) = (s.places(), s.shown())
     let lamps: Vec<Lamp> = []
     for i in 0..s.nodes.len() {
         let n = s.nodes[i]
-        if n.kind == .Light { lamps.push(Lamp { at: places[i].at, color: n.color.times(n.power / 255.0), reach: std.f32.max(n.reach, 0.01) }) }
+        if n.kind == .Light && shown[i] { lamps.push(Lamp { at: places[i].at, color: n.color.times(n.power / 255.0), reach: std.f32.max(n.reach, 0.01) }) }
     }
     for i in 0..s.nodes.len() {
-        if s.nodes[i].kind != .Model { continue }
+        if s.nodes[i].kind != .Model || !shown[i] { continue }
         for (a, b, c, d) in shape_sides(s.nodes[i].shape) {
             let p = places[i]
             out.add_side((p.spot(a), p.spot(b), p.spot(c), p.spot(d)), s.nodes[i].color.times(1.0 / 255.0), lamps, i.to_u32())

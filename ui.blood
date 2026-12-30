@@ -120,6 +120,15 @@ fn Ui.button(mut ui: Ui, words: str, r: Box) -> bool {
     over && ui.clicked
 }
 
+/// A box to tick. Gives whether it's ticked now.
+fn Ui.check(mut ui: Ui, words: str, r: Box, is_on: bool) -> bool {
+    let over = ui.is_over(r)
+    ui.box(rect(r.x, r.y + 3.0, 17.0, 17.0), if over { PICKED } else { BUTTON })
+    if is_on { ui.box(rect(r.x + 4.0, r.y + 7.0, 9.0, 9.0), GOLD) }
+    ui.text(words, r.x + 25.0, r.y + 3.0, PALE)
+    if over && ui.clicked { !is_on } else { is_on }
+}
+
 /// Something you can type in. Gives the new words once you're done.
 fn Ui.typing_box(mut ui: Ui, id: str, r: Box) -> Option<str> {
     if ui.typing != id { return .None }

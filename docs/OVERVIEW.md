@@ -34,6 +34,7 @@ We're rebuilding from nothing, and these work:
 - Nodes inside nodes, lights, and scenes saved as plain text
 - Lua scripts, and a Play button
 - An editor laid out like Godot, with a file manager and a code editor
+- Bodies that walk, jump and are stopped by solid things, and Areas that notice them
 
 Still to come before the steps below: Blender models, and moving things by dragging them in the 3D view.
 

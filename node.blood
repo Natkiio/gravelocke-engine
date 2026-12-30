@@ -2,9 +2,9 @@
 namespace gravelocke
 
 @derive(Copy, Eq)
-enum Kind { Node, Model, Light, Camera }
+enum Kind { Node, Model, Light, Camera, Body, Area }
 
-const KINDS: [Kind; 4] = [.Node, .Model, .Light, .Camera]
+const KINDS: [Kind; 6] = [.Node, .Model, .Light, .Camera, .Body, .Area]
 
 fn Kind.name(k: Kind) -> str {
     match k {
@@ -12,6 +12,8 @@ fn Kind.name(k: Kind) -> str {
         .Model => "Model"
         .Light => "Light"
         .Camera => "Camera"
+        .Body => "Body"
+        .Area => "Area"
     }
 }
 
@@ -33,6 +35,15 @@ struct Node {
     /// Only for a Light: how bright it is, and how many metres it reaches.
     power: f32
     reach: f32
+    /// Only for a Body: how high and how wide it is, how it's moving in metres a second, and whether it's standing.
+    tall: f32
+    wide: f32
+    velocity: V3
+    on_ground: bool
+    /// Only for a Model: whether it stops Bodies.
+    is_solid: bool
+    /// A node that isn't visible might as well not be there, and nor is anything inside it.
+    is_visible: bool
     /// The Lua file that runs when you press Play, or nothing.
     script: str
 }
@@ -43,12 +54,16 @@ fn Node.tidy(mut n: Node) {
     n.color = v3(std.f32.clamp(n.color.x, 0.0, 255.0), std.f32.clamp(n.color.y, 0.0, 255.0), std.f32.clamp(n.color.z, 0.0, 255.0))
     n.power = std.f32.max(n.power, 0.0)
     n.reach = std.f32.max(n.reach, 0.1)
+    n.wide = std.f32.clamp(n.wide, 0.1, 10.0)
+    n.tall = std.f32.clamp(n.tall, n.wide, 50.0)
 }
 
 fn new_node(kind: Kind) -> Node {
+    let size = if kind == .Area { v3(2.0, 2.0, 2.0) } else { v3(1.0, 1.0, 1.0) }
     Node {
-        kind: kind, name: kind.name(), depth: 1, at: v3(0.0, 0.0, 0.0), turn: v3(0.0, 0.0, 0.0), size: v3(1.0, 1.0, 1.0)
-        color: v3(255.0, 255.0, 255.0), shape: "cube", power: 1.0, reach: 8.0, script: ""
+        kind: kind, name: kind.name(), depth: 1, at: v3(0.0, 0.0, 0.0), turn: v3(0.0, 0.0, 0.0), size: size
+        color: v3(255.0, 255.0, 255.0), shape: "cube", power: 1.0, reach: 8.0
+        tall: 1.8, wide: 0.6, velocity: v3(0.0, 0.0, 0.0), on_ground: false, is_solid: true, is_visible: true, script: ""
     }
 }
 
@@ -74,6 +89,18 @@ fn Scene.places(s: Scene) -> Vec<Place> {
         let real = if above.is_empty() { own } else { above[above.len() - 1].then(own) }
         above.push(real)
         out.push(real)
+    }
+    out
+}
+
+/// Which nodes are there. One that isn't visible hides everything inside it.
+fn Scene.shown(s: Scene) -> Vec<bool> {
+    let out: Vec<bool> = []
+    let hidden: Option<u64> = .None
+    for n in s.nodes {
+        if hidden is .Some(depth) && n.depth <= depth { hidden = .None }
+        if hidden is .None && !n.is_visible { hidden = .Some(n.depth) }
+        out.push(hidden is .None)
     }
     out
 }
@@ -127,6 +154,9 @@ fn Scene.write(s: Scene) -> str {
         for (word, v) in [("at", n.at), ("turn", n.turn), ("size", n.size), ("color", n.color)] { out.push("  $word ${v.x} ${v.y} ${v.z}\n") }
         if n.kind == .Model { out.push("  shape ${n.shape}\n") }
         if n.kind == .Light { out.push("  power ${n.power}\n  reach ${n.reach}\n") }
+        if n.kind == .Body { out.push("  tall ${n.tall}\n  wide ${n.wide}\n") }
+        if n.kind == .Model && !n.is_solid { out.push("  solid no\n") }
+        if !n.is_visible { out.push("  visible no\n") }
         if !n.script.is_empty() { out.push("  script ${n.script}\n") }
     }
     out
@@ -170,6 +200,11 @@ fn read_scene(text: str) -> Scene fails { BadScene } {
             s.nodes[last].shape = words[1].clone()
             continue
         }
+        if words[0] == "solid" || words[0] == "visible" {
+            if words[1] != "yes" && words[1] != "no" { fail bad }
+            if words[0] == "solid" { s.nodes[last].is_solid = words[1] == "yes" } else { s.nodes[last].is_visible = words[1] == "yes" }
+            continue
+        }
         if words[0] == "script" {
             let file = line["script ".len()..line.len()].clone()
             // Scripts have to be inside the project.
@@ -183,7 +218,7 @@ fn read_scene(text: str) -> Scene fails { BadScene } {
             if !std.f32.is_finite(x) { fail bad }
             numbers.push(x)
         }
-        if words[0] == "power" { s.nodes[last].power = numbers[0] } else if words[0] == "reach" { s.nodes[last].reach = numbers[0] } else {
+        if words[0] == "power" { s.nodes[last].power = numbers[0] } else if words[0] == "reach" { s.nodes[last].reach = numbers[0] } else if words[0] == "tall" { s.nodes[last].tall = numbers[0] } else if words[0] == "wide" { s.nodes[last].wide = numbers[0] } else {
             if numbers.len() != 3 { fail bad }
             let v = v3(numbers[0], numbers[1], numbers[2])
             if words[0] == "at" { s.nodes[last].at = v } else if words[0] == "turn" { s.nodes[last].turn = v } else if words[0] == "size" { s.nodes[last].size = v } else if words[0] == "color" { s.nodes[last].color = v } else { fail bad }

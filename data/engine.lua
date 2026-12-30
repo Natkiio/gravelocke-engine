@@ -2,13 +2,19 @@
 --
 --   start(me)            you write this: it runs once, when the game starts
 --   update(me, seconds)  you write this: it runs every time round the game loop
+--   enter(me, body)      for an Area: runs when a Body walks in
+--   leave(me, body)      for an Area: runs when it walks out again
 --   find("Lantern")      another node, by its name
 --   held("W")            true while a key is down
 --   pressed("E")         true once, when a key goes down
 --   mouse()              how far the mouse moved: across, then down
 --   print("Hello")       shows a message at the bottom of the editor
 --
--- A node has: name, position, turn, size (each with x, y and z), color (with r, g and b), brightness and reach.
+-- Every node has: name, position, turn and size (each with x, y and z), and visible (true or false).
+-- A Model also has: color (with r, g and b) and solid (true or false).
+-- A Light also has: color, brightness and reach.
+-- A Body also has: velocity (x, y and z, in metres a second), on_ground (true or false), height and width.
+-- To move a Body, change its velocity. The engine moves it, stops it at walls, and makes it fall.
 
 math.randomseed(...)
 
@@ -16,8 +22,9 @@ local setfenv, error, type, tostring, select, setmetatable, concat = setfenv, er
 local nodes, scripts, has_started, said = {}, {}, false, nil
 
 -- The order that the numbers come in. It must match Scene.numbers in play.blood.
-local groups = { { "position", "x", "y", "z" }, { "turn", "x", "y", "z" }, { "size", "x", "y", "z" }, { "color", "r", "g", "b" } }
-local singles = { "brightness", "reach" }
+local groups = { { "position", "x", "y", "z" }, { "turn", "x", "y", "z" }, { "size", "x", "y", "z" }, { "color", "r", "g", "b" }, { "velocity", "x", "y", "z" } }
+local singles = { "brightness", "reach", "height", "width" }
+local flags = { "solid", "visible" }
 
 function find(name)
   for i = 1, #nodes do
@@ -47,6 +54,8 @@ function engine.set(numbers)
   for _, node in ipairs(nodes) do
     for _, g in ipairs(groups) do node[g[1]] = { [g[2]] = take(), [g[3]] = take(), [g[4]] = take() } end
     for _, name in ipairs(singles) do node[name] = take() end
+    for _, name in ipairs(flags) do node[name] = take() ~= 0 end
+    node.on_ground = false
   end
 end
 
@@ -58,6 +67,21 @@ function engine.load(i, script)
   scripts[#scripts + 1] = { me = nodes[i], own = own }
 end
 
+function engine.body(i, x, y, z, vx, vy, vz, on_ground)
+  local p, v = nodes[i].position, nodes[i].velocity
+  p.x, p.y, p.z = x, y, z
+  v.x, v.y, v.z = vx, vy, vz
+  nodes[i].on_ground = on_ground
+end
+
+function engine.touch(area, body, is_in)
+  for i = 1, #scripts do
+    local s = scripts[i]
+    local run = s.me == nodes[area] and s.own[is_in and "enter" or "leave"]
+    if run then run(s.me, nodes[body]) end
+  end
+end
+
 local numbers = {}
 
 local function check(node, what, x)
@@ -66,7 +90,6 @@ local function check(node, what, x)
 end
 
 function engine.run(seconds)
-  said = nil
   if not has_started then
     has_started = true
     for i = 1, #scripts do
@@ -94,8 +117,14 @@ function engine.run(seconds)
       n = n + 1
       numbers[n] = check(node, singles[j], node[singles[j]])
     end
+    for j = 1, #flags do
+      n = n + 1
+      numbers[n] = node[flags[j]] and 1 or 0
+    end
   end
-  return numbers, said
+  local words = said
+  said = nil
+  return numbers, words
 end
 
 -- Scripts don't need these, and some of them could read files or break the engine.

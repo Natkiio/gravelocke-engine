@@ -1,0 +1,208 @@
+/// Moves Bodies around: they fall, walk up steps and slopes, and are stopped by anything solid.
+namespace gravelocke
+
+/// How fast things fall, in metres a second for each second. A bit more than on Earth, which feels better.
+const GRAVITY: f32 = 14.0
+/// The highest step you can walk up.
+const STEP: f32 = 0.35
+/// How flat ground has to be to stand on: 1 is level, and 0 is a wall. This is about 50 degrees.
+const FLAT: f32 = 0.64
+
+/// A Body while it moves. `at` is its feet, in the world.
+struct Mover { at: V3, velocity: V3, on_ground: bool, tall: f32, wide: f32 }
+
+/// The nearest spot on a triangle.
+fn nearest(p: V3, a: V3, b: V3, c: V3) -> V3 {
+    let (ab, ac, ap) = (b.sub(a), c.sub(a), p.sub(a))
+    let (d1, d2) = (ab.dot(ap), ac.dot(ap))
+    if d1 <= 0.0 && d2 <= 0.0 { return a }
+    let bp = p.sub(b)
+    let (d3, d4) = (ab.dot(bp), ac.dot(bp))
+    if d3 >= 0.0 && d4 <= d3 { return b }
+    let vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 { return a.add(ab.times(d1 / std.f32.max(d1 - d3, 0.0000001))) }
+    let cp = p.sub(c)
+    let (d5, d6) = (ab.dot(cp), ac.dot(cp))
+    if d6 >= 0.0 && d5 <= d6 { return c }
+    let vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 { return a.add(ac.times(d2 / std.f32.max(d2 - d6, 0.0000001))) }
+    let va = d3 * d6 - d5 * d4
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 { return b.add(c.sub(b).times((d4 - d3) / std.f32.max(d4 - d3 + d5 - d6, 0.0000001))) }
+    let n = 1.0 / std.f32.max(va + vb + vc, 0.0000001)
+    a.add(ab.times(vb * n)).add(ac.times(vc * n))
+}
+
+@derive(Copy)
+struct Wall { a: V3, b: V3, c: V3, front: V3 }
+
+/// The solid triangles close enough to matter. Nodes from `first` up to `end` are the Body itself.
+fn Mesh.walls(m: Mesh, solid: [bool], middle: V3, reach: f32, first: u64, end: u64) -> Vec<Wall> {
+    let out: Vec<Wall> = []
+    for t in 0..m.owners.len() {
+        let owner = m.owners[t].to_u64()
+        if !solid[owner] || owner >= first && owner < end { continue }
+        let (a, b, c) = (m.corner(t * 3), m.corner(t * 3 + 1), m.corner(t * 3 + 2))
+        if std.f32.min(a.x, std.f32.min(b.x, c.x)) > middle.x + reach || std.f32.max(a.x, std.f32.max(b.x, c.x)) < middle.x - reach { continue }
+        if std.f32.min(a.z, std.f32.min(b.z, c.z)) > middle.z + reach || std.f32.max(a.z, std.f32.max(b.z, c.z)) < middle.z - reach { continue }
+        if std.f32.min(a.y, std.f32.min(b.y, c.y)) > middle.y + reach || std.f32.max(a.y, std.f32.max(b.y, c.y)) < middle.y - reach { continue }
+        let n = b.sub(a).cross(c.sub(a))
+        // The tips of pyramids have triangles with no size.
+        if n.length() < 0.0000001 { continue }
+        out.push(Wall { a: a, b: b, c: c, front: n.unit() })
+    }
+    out
+}
+
+/// The highest ground straight under a spot, between two heights.
+fn ground_at(walls: [Wall], x: f32, z: f32, low: f32, high: f32) -> Option<f32> {
+    let best: Option<f32> = .None
+    for w in walls {
+        if w.front.y < FLAT { continue }
+        // Seen from above, is the spot inside the triangle?
+        let one = (w.b.z - w.c.z) * (w.a.x - w.c.x) + (w.c.x - w.b.x) * (w.a.z - w.c.z)
+        if std.f32.abs(one) < 0.0000001 { continue }
+        let u = ((w.b.z - w.c.z) * (x - w.c.x) + (w.c.x - w.b.x) * (z - w.c.z)) / one
+        let v = ((w.c.z - w.a.z) * (x - w.c.x) + (w.a.x - w.c.x) * (z - w.c.z)) / one
+        if u < -0.0001 || v < -0.0001 || u + v > 1.0001 { continue }
+        let y = w.a.y * u + w.b.y * v + w.c.y * (1.0 - u - v)
+        if y < low || y > high || y <= (best ?? -1.0e9) { continue }
+        best = .Some(y)
+    }
+    best
+}
+
+/// The ground under a Body. If there's none under its middle, its edges can still stand on something.
+fn Mover.ground(m: Mover, walls: [Wall], low: f32, high: f32) -> Option<f32> {
+    if ground_at(walls, m.at.x, m.at.z, low, high) is .Some(y) { return .Some(y) }
+    let best: Option<f32> = .None
+    for i in 0..8 {
+        let (x, z) = (m.at.x + sin(i.to_f32() * 45.0) * m.wide * 0.35, m.at.z + cos(i.to_f32() * 45.0) * m.wide * 0.35)
+        if ground_at(walls, x, z, low, high) is .Some(y) { if y > (best ?? -1.0e9) { best = .Some(y) } }
+    }
+    best
+}
+
+/// Pushes a Body out of the walls it's in. Its shape is a stack of balls that starts above step height, so low
+/// steps go under them. Gives false if there's something right above it.
+fn Mover.push_out(mut m: Mover, walls: [Wall]) -> bool {
+    let r = m.wide / 2.0
+    let lowest = STEP + r
+    let highest = std.f32.max(m.tall - r, lowest)
+    let balls = std.f32.ceil((highest - lowest) / r).to_i32() + 1
+    let is_clear = true
+    // One push can lead into another wall, as in a corner, so try a few times.
+    for _ in 0..6 {
+        let deepest: f32 = 0.0001
+        let push = v3(0.0, 0.0, 0.0)
+        for i in 0..balls {
+            let up = if balls > 1 { lowest + (highest - lowest) * i.to_f32() / (balls - 1).to_f32() } else { lowest }
+            let ball = m.at.add(v3(0.0, up, 0.0))
+            for w in walls {
+                let away = ball.sub(nearest(ball, w.a, w.b, w.c))
+                let far = away.length()
+                if far >= r { continue }
+                let from = if far > 0.0001 { away.times(1.0 / far) } else { w.front }
+                if from.y < -FLAT {
+                    is_clear = false
+                    // In the air, your head stops you.
+                    if !m.on_ground && r - far > deepest {
+                        deepest = r - far
+                        push = v3(0.0, far - r, 0.0)
+                    }
+                    continue
+                }
+                // Walls only push sideways, or you'd climb them.
+                let side = v3(from.x, 0.0, from.z)
+                if side.length() < 0.001 { continue }
+                let need = std.f32.sqrt(std.f32.max(r * r - away.y * away.y, 0.0)) - v3(away.x, 0.0, away.z).length()
+                if need > deepest {
+                    deepest = need
+                    push = side.unit().times(need)
+                }
+            }
+        }
+        if push.length() == 0.0 { break }
+        m.at = m.at.add(push)
+        if push.y < 0.0 { m.velocity.y = std.f32.min(m.velocity.y, 0.0) } else {
+            // Lose only the speed that goes into the wall, so that you slide along it.
+            let out = push.unit()
+            let into = m.velocity.dot(out)
+            if into < 0.0 { m.velocity = m.velocity.sub(out.times(into)) }
+        }
+    }
+    is_clear
+}
+
+/// Moves a Body for some time.
+fn Mover.go(mut m: Mover, walls: [Wall], seconds: f32) {
+    // In small steps, so that it can't jump through a thin wall.
+    let far = v3(m.velocity.x, std.f32.abs(m.velocity.y) + GRAVITY * seconds, m.velocity.z).length() * seconds
+    let count = std.f32.clamp(std.f32.ceil(far / (m.wide * 0.2)), 1.0, 100.0)
+    let time = seconds / count
+    for _ in 0..count.to_i32() {
+        let before = m.at
+        m.at = m.at.add(v3(m.velocity.x * time, 0.0, m.velocity.z * time))
+        if m.velocity.y > 0.0 { m.on_ground = false }
+        if m.on_ground {
+            // Too low to stand up in? Then don't go there.
+            if !m.push_out(walls) { m.at = before }
+            m.velocity.y = 0.0
+            if m.ground(walls, m.at.y - STEP, m.at.y + STEP) is .Some(y) {
+                // Going up takes a moment, so that steps don't jolt.
+                m.at.y = std.f32.min(y, m.at.y + 6.0 * time)
+                continue
+            }
+            m.on_ground = false
+        }
+        let old = m.velocity.y
+        m.velocity.y = std.f32.max(old - GRAVITY * time, -40.0)
+        m.at.y += (old + m.velocity.y) / 2.0 * time
+        let _ = m.push_out(walls)
+        if m.velocity.y <= 0.0 && m.ground(walls, m.at.y, m.at.y + STEP) is .Some(y) {
+            m.at.y = y
+            m.velocity.y = 0.0
+            m.on_ground = true
+        }
+    }
+}
+
+/// Moves every Body in the scene.
+fn Scene.move_bodies(mut s: Scene, mesh: Mesh, seconds: f32) {
+    let solid: Vec<bool> = []
+    for n in s.nodes { solid.push(n.is_solid) }
+    let shown = s.shown()
+    for i in 0..s.nodes.len() {
+        if s.nodes[i].kind != .Body || !shown[i] { continue }
+        let places = s.places()
+        let n = s.nodes[i]
+        let m = Mover { at: places[i].at, velocity: n.velocity, on_ground: n.on_ground, tall: n.tall, wide: n.wide }
+        let reach = m.tall + STEP * 2.0 + (m.velocity.length() + GRAVITY * seconds) * seconds
+        m.go(mesh.walls(solid, m.at.add(v3(0.0, m.tall / 2.0, 0.0)), reach, i, s.end(i)), seconds)
+        s.nodes[i].velocity = m.velocity
+        s.nodes[i].on_ground = m.on_ground
+        // Back to a place inside the node it sits in.
+        let over = i
+        while over > 0 && s.nodes[over].depth >= s.nodes[i].depth { over -= 1 }
+        s.nodes[i].at = if over == i { m.at } else { places[over].back_along(m.at.sub(places[over].at)) }
+    }
+}
+
+/// Which Bodies are in which Areas, as pairs of nodes: the Area, and then the Body.
+fn Scene.touching(s: Scene) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let (places, shown) = (s.places(), s.shown())
+    for a in 0..s.nodes.len() {
+        if s.nodes[a].kind != .Area || !shown[a] { continue }
+        for b in 0..s.nodes.len() {
+            if s.nodes[b].kind != .Body || !shown[b] { continue }
+            // Is any part of the Body's middle line in the box?
+            let is_in = false
+            for i in 0..9 {
+                let p = places[a].back_along(places[b].at.add(v3(0.0, s.nodes[b].tall * i.to_f32() / 8.0, 0.0)).sub(places[a].at))
+                if std.f32.abs(p.x) <= 0.5 && std.f32.abs(p.z) <= 0.5 && p.y >= -0.001 && p.y <= 1.0 { is_in = true }
+            }
+            if is_in { out.push((a, b)) }
+        }
+    }
+    out
+}

@@ -5,14 +5,11 @@ namespace gravelocke
 fn Editor.node_list(mut e: Editor) needs { Window } {
     let panel = rect(0.0, TOP, LEFT, e.split() - TOP)
     e.ui.box(panel, PANEL)
-    let x: f32 = 6.0
-    for kind in KINDS {
-        let name = "+${kind.name()}"
-        let wide = name.len().to_f32() * 8.0 + 9.0
-        if e.ui.button(name, rect(x, TOP + 8.0, wide, 24.0)) { e.add(kind) }
-        x += wide + 3.0
+    for i in 0..6u64 {
+        let spot = rect(6.0 + (i % 3).to_f32() * 80.0, TOP + 8.0 + (i / 3).to_f32() * 28.0, 78.0, 24.0)
+        if e.ui.button("+${KINDS[i].name()}", spot) { e.add(KINDS[i]) }
     }
-    let top = TOP + 38.0
+    let top = TOP + 66.0
     let room = ((e.split() - top) / ROW).to_u64()
     let count = e.scene.nodes.len()
     if e.ui.is_over(panel) { e.scroll = scrolled(e.scroll, Window.wheel()) }
@@ -27,7 +24,7 @@ fn Editor.node_list(mut e: Editor) needs { Window } {
         let color = kind_color(n.kind)
         let words = fit(n.name, LEFT - x - 20.0)
         e.ui.box(rect(x, r.y + 8.0, 7.0, 7.0), color)
-        e.ui.text(words, x + 14.0, r.y + 3.0, PALE)
+        e.ui.text(words, x + 14.0, r.y + 3.0, if n.is_visible { PALE } else { DIM })
         if over && e.ui.clicked {
             e.picked = i
             e.ui.hot = "node"
@@ -51,6 +48,8 @@ fn kind_color(kind: Kind) -> u32 {
         .Model => BLUE
         .Light => GOLD
         .Camera => GREEN
+        .Body => 0xF08A5A
+        .Area => 0xB58CF0
     }
 }
 
@@ -106,10 +105,19 @@ fn Editor.details(mut e: Editor) needs { Window, std.sys.Fs } {
         n.reach = e.ui.number("reach", rect(x + wide / 2.0 + 3.0, y + 19.0, wide / 2.0 - 3.0, 23.0), n.reach, 0.1, GOLD)
         y += 48.0
     }
+    if n.kind == .Body {
+        e.ui.text("Height", x, y, DIM)
+        e.ui.text("Width", x + wide / 2.0 + 3.0, y, DIM)
+        n.tall = e.ui.number("tall", rect(x, y + 19.0, wide / 2.0 - 3.0, 23.0), n.tall, 0.05, GOLD)
+        n.wide = e.ui.number("wide", rect(x + wide / 2.0 + 3.0, y + 19.0, wide / 2.0 - 3.0, 23.0), n.wide, 0.05, GOLD)
+        y += 48.0
+    }
     if n.kind == .Camera {
         if e.ui.button("Look through it", rect(x, y + 4.0, wide, 26.0)) { e.camera = see_from(e.scene.places()[i]) }
         y += 38.0
     }
+    n.is_visible = e.ui.check("Visible", rect(x, y + 4.0, wide / 2.0 - 3.0, 23.0), n.is_visible)
+    if n.kind == .Model { n.is_solid = e.ui.check("Solid", rect(x + wide / 2.0 + 3.0, y + 4.0, wide / 2.0 - 3.0, 23.0), n.is_solid) }
     n.tidy()
     e.scene.nodes[i] = move n
 }

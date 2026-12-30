@@ -173,3 +173,125 @@ test "moving a file or folder changes the scripts in a scene" {
         .Err(_) => assert false
     }
 }
+
+/// A floor with one box on it, and a Body that walks. Gives where the Body ends up.
+fn walk(at: V3, turn: V3, size: V3, from: V3, velocity: V3, seconds: f32, rate: f32) -> Mover {
+    let s = starter_scene()
+    let box = new_node(.Model)
+    box.at = at
+    box.turn = turn
+    box.size = size
+    s.nodes.push(move box)
+    let mesh = s.mesh()
+    let m = Mover { at: from, velocity: velocity, on_ground: true, tall: 1.8, wide: 0.6 }
+    let walls = mesh.walls([true, true, true, true], v3(0.0, 0.0, 0.0), 15.0, 99, 99)
+    for _ in 0..(seconds * rate).to_i32() {
+        m.velocity.x = velocity.x
+        m.velocity.z = velocity.z
+        m.go(walls, 1.0 / rate)
+    }
+    m
+}
+
+const NO_TURN: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+
+test "a wall stops you, and you slide along it" {
+    let wall = v3(8.0, 3.0, 1.0)
+    let m = walk(v3(0.0, 0.0, -3.0), NO_TURN, wall, v3(0.0, 0.0, 0.0), v3(0.0, 0.0, -3.0), 2.0, 60.0)
+    assert close(m.at, v3(0.0, 0.0, -2.2)) && m.on_ground
+    let slid = walk(v3(0.0, 0.0, -3.0), NO_TURN, wall, v3(0.0, 0.0, 0.0), v3(1.0, 0.0, -3.0), 2.0, 60.0)
+    assert close(slid.at, v3(2.0, 0.0, -2.2))
+}
+
+test "even something very fast can't jump through a thin wall" {
+    let m = walk(v3(0.0, 0.0, -3.0), NO_TURN, v3(8.0, 3.0, 0.1), v3(0.0, 0.0, 0.0), v3(0.0, 0.0, -60.0), 0.5, 10.0)
+    assert m.at.z > -2.7 && m.at.z < -2.6
+}
+
+test "you walk up a low step, but not a high one" {
+    let low = walk(v3(0.0, 0.0, -3.0), NO_TURN, v3(8.0, 0.3, 2.0), v3(0.0, 0.0, 0.0), v3(0.0, 0.0, -1.5), 2.0, 60.0)
+    assert close(low.at, v3(0.0, 0.3, -3.0)) && low.on_ground
+    let high = walk(v3(0.0, 0.0, -3.0), NO_TURN, v3(8.0, 0.6, 2.0), v3(0.0, 0.0, 0.0), v3(0.0, 0.0, -1.5), 2.0, 60.0)
+    assert high.at.z > -1.8 && high.at.y == 0.0
+}
+
+test "you walk up a slope, but not a steep one" {
+    // The top of the box is a ramp.
+    let slope = walk(v3(0.0, -1.0, -4.0), v3(25.0, 0.0, 0.0), v3(6.0, 1.0, 8.0), v3(0.0, 0.0, 3.0), v3(0.0, 0.0, -2.0), 3.5, 60.0)
+    assert slope.at.z < -3.9 && slope.at.y > 0.05 && slope.on_ground
+    let steep = walk(v3(0.0, -1.0, -4.0), v3(65.0, 0.0, 0.0), v3(6.0, 1.0, 8.0), v3(0.0, 0.0, 3.0), v3(0.0, 0.0, -2.0), 3.5, 60.0)
+    // This one comes out of the ground at -3.36.
+    assert steep.at.z > -3.4 && steep.at.y == 0.0
+}
+
+test "a low ceiling stops you, and a jump under it bumps your head" {
+    let blocked = walk(v3(0.0, 1.5, -3.0), NO_TURN, v3(8.0, 1.0, 2.0), v3(0.0, 0.0, 0.0), v3(0.0, 0.0, -2.0), 2.0, 60.0)
+    assert blocked.at.z > -1.8
+    let jump = walk(v3(0.0, 2.0, 0.0), NO_TURN, v3(8.0, 1.0, 8.0), v3(0.0, 0.0, 0.0), v3(0.0, 5.0, 0.0), 0.1, 60.0)
+    assert jump.at.y <= 0.21 && jump.at.y > 0.1
+    let landed = walk(v3(0.0, 2.0, 0.0), NO_TURN, v3(8.0, 1.0, 8.0), v3(0.0, 0.0, 0.0), v3(0.0, 5.0, 0.0), 1.0, 60.0)
+    assert landed.on_ground && landed.at.y == 0.0
+}
+
+test "you fall off an edge and land" {
+    let m = walk(v3(0.0, 0.0, 0.0), NO_TURN, v3(2.0, 3.0, 2.0), v3(0.0, 3.0, 0.0), v3(2.0, 0.0, 0.0), 2.0, 60.0)
+    assert m.on_ground && m.at.y == 0.0 && m.at.x > 3.9
+}
+
+test "the same walk ends in the same place at any speed" {
+    for velocity in [v3(1.0, 0.0, -3.0), v3(0.0, 4.5, -2.0)] {
+        let ends: Vec<V3> = []
+        for rate in [30.0f32, 60.0, 120.0] { ends.push(walk(v3(0.0, 0.0, -3.0), v3(0.0, 30.0, 0.0), v3(2.0, 0.3, 2.0), v3(0.0, 0.0, 0.0), velocity, 2.0, rate).at) }
+        assert ends[0].sub(ends[2]).length() < 0.08 && ends[1].sub(ends[2]).length() < 0.05
+    }
+}
+
+test "walking anywhere never puts you inside a box" {
+    for n in 0..60u32 {
+        let turn = v3(0.0, n.to_f32() * 7.0, 0.0)
+        let m = Mover { at: v3(0.0, 0.0, 2.6), velocity: v3(0.0, 0.0, 0.0), on_ground: true, tall: 1.8, wide: 0.6 }
+        let s = starter_scene()
+        s.nodes[1].size = v3(12.0, 1.0, 12.0)
+        let box = new_node(.Model)
+        box.turn = turn
+        box.size = v3(3.0, 2.0, 3.0)
+        s.nodes.push(move box)
+        let walls = s.mesh().walls([true, true, true, true], v3(0.0, 0.0, 0.0), 20.0, 99, 99)
+        let own = place(v3(0.0, 0.0, 0.0), turn, v3(3.0, 2.0, 3.0))
+        for i in 0..20u32 {
+            // Mostly towards the box, but never quite straight at it.
+            let way = std.f32.atan2(-m.at.x, -m.at.z) * 57.3 + speckle(n, i).to_f32() - 125.0
+            for _ in 0..5 {
+                m.velocity = v3(sin(way) * 6.0, m.velocity.y, cos(way) * 6.0)
+                m.go(walls, 0.033)
+            }
+            let p = own.back_along(m.at)
+            // How far its middle is from the box. It's 0.3 metres from its middle to its side.
+            let gap = v3(std.f32.max(std.f32.abs(p.x) * 3.0 - 1.5, 0.0), 0.0, std.f32.max(std.f32.abs(p.z) * 3.0 - 1.5, 0.0))
+            assert gap.length() > 0.29
+        }
+    }
+}
+
+test "Areas know who is in them, and hidden things aren't there" {
+    let s = starter_scene()
+    s.nodes[1].size = v3(2.0, 1.0, 2.0)
+    let area = new_node(.Area)
+    area.at = v3(5.0, 0.0, 0.0)
+    s.nodes.push(move area)
+    let body = new_node(.Body)
+    body.at = v3(5.9, 0.0, 0.0)
+    s.nodes.push(move body)
+    assert s.touching().len() == 1
+    s.nodes[4].at.x = 6.1
+    assert s.touching().is_empty()
+    s.nodes[4].at.x = 5.0
+    s.nodes[3].is_visible = false
+    assert s.touching().is_empty()
+    s.nodes[1].is_visible = false
+    assert s.mesh().owners.is_empty()
+    match (try read_scene(s.write())) {
+        .Ok(t) => assert !t.nodes[1].is_visible && t.write() == s.write()
+        .Err(_) => assert false
+    }
+}

@@ -23,30 +23,42 @@ fn Editor.line(mut e: Editor, a: V3, b: V3, color: u32) {
     if e.on_screen(from) is .Some((ax, ay)) { if e.on_screen(to) is .Some((bx, by)) { e.ui.line(ax, ay, bx, by, color) } }
 }
 
-/// The lines around the picked node, and a mark on every light and camera.
+/// Lights, cameras, Bodies and Areas get a mark that you can click.
+fn has_mark(kind: Kind) -> bool { kind != .Node && kind != .Model }
+
+/// The edges of a box that's 1 metre big, before its place stretches it.
+fn Editor.edges(mut e: Editor, p: Place, high: f32, color: u32) {
+    let round = [(-0.5f32, -0.5f32), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)]
+    for i in 0..4u64 {
+        let ((ax, az), (bx, bz)) = (round[i], round[(i + 1) % 4])
+        e.line(p.spot(v3(ax, 0.0, az)), p.spot(v3(bx, 0.0, bz)), color)
+        e.line(p.spot(v3(ax, high, az)), p.spot(v3(bx, high, bz)), color)
+        e.line(p.spot(v3(ax, 0.0, az)), p.spot(v3(ax, high, az)), color)
+    }
+}
+
+/// The lines around the picked node, and marks on things that have no shape of their own.
 fn Editor.outlines(mut e: Editor) {
     let places = e.scene.places()
     for i in 0..places.len() {
         let kind = e.scene.nodes[i].kind
-        if kind == .Light || kind == .Camera {
+        if has_mark(kind) {
             if e.on_screen(places[i].at) is .Some((x, y)) {
                 e.ui.box(rect(x - 7.0, y - 7.0, 14.0, 14.0), EDGE)
                 e.ui.box(rect(x - 5.0, y - 5.0, 10.0, 10.0), kind_color(kind))
             }
         }
+        // You can't see these two any other way.
+        if kind == .Area { e.edges(places[i], 1.0, if i == e.picked { GOLD } else { kind_color(kind) }) }
+        if kind == .Body {
+            let n = e.scene.nodes[i]
+            let (at, wide, tall) = (places[i].at, n.wide, n.tall)
+            e.edges(Place { at: at, x: v3(wide, 0.0, 0.0), y: v3(0.0, tall, 0.0), z: v3(0.0, 0.0, wide) }, 1.0, if i == e.picked { GOLD } else { kind_color(kind) })
+        }
     }
     let p = places[e.picked]
     let kind = e.scene.nodes[e.picked].kind
-    if kind == .Model {
-        let high: f32 = if e.scene.nodes[e.picked].shape == "floor" { 0.0 } else { 1.0 }
-        let round = [(-0.5f32, -0.5f32), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)]
-        for i in 0..4u64 {
-            let ((ax, az), (bx, bz)) = (round[i], round[(i + 1) % 4])
-            e.line(p.spot(v3(ax, 0.0, az)), p.spot(v3(bx, 0.0, bz)), GOLD)
-            e.line(p.spot(v3(ax, high, az)), p.spot(v3(bx, high, bz)), GOLD)
-            e.line(p.spot(v3(ax, 0.0, az)), p.spot(v3(ax, high, az)), GOLD)
-        }
-    }
+    if kind == .Model { e.edges(p, if e.scene.nodes[e.picked].shape == "floor" { 0.0 } else { 1.0 }, GOLD) }
     if kind == .Camera {
         // What it can see, 1 metre away.
         let round = [(-0.77f32, -0.58f32), (0.77, -0.58), (0.77, 0.58), (-0.77, 0.58)]
@@ -72,7 +84,7 @@ fn Editor.pick(mut e: Editor) {
     let places = e.scene.places()
     for i in 0..places.len() {
         let kind = e.scene.nodes[i].kind
-        if kind != .Light && kind != .Camera { continue }
+        if !has_mark(kind) { continue }
         if e.on_screen(places[i].at) is .Some((x, y)) {
             if std.f32.abs(x - e.ui.x) < 9.0 && std.f32.abs(y - e.ui.y) < 9.0 {
                 e.picked = i

@@ -127,6 +127,25 @@ int32_t script_run(float seconds, float *numbers, size_t count) {
     return has_words ? 2 : 1;
 }
 
+// Tells a script where its Body went: x, y and z, how fast it's going, and whether it's standing.
+void script_body(uint32_t node, const float *numbers, size_t count) {
+    if (count != 7) return;
+    push_engine("body");
+    lua_pushinteger(lua, (int)node + 1);
+    for (int i = 0; i < 6; i++) lua_pushnumber(lua, numbers[i]);
+    lua_pushboolean(lua, numbers[6] != 0);
+    run(8, 0);
+}
+
+// Tells an Area's script that a Body came in, or went out.
+int32_t script_touch(uint32_t area, uint32_t body, int32_t is_in) {
+    push_engine("touch");
+    lua_pushinteger(lua, (int)area + 1);
+    lua_pushinteger(lua, (int)body + 1);
+    lua_pushboolean(lua, is_in);
+    return run(3, 0);
+}
+
 size_t script_words(uint8_t *out, size_t room) {
     size_t n = SDL_min(SDL_strlen(words), room);
     SDL_memcpy(out, words, n);

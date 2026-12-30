@@ -65,16 +65,79 @@ Light 2 Lantern
   script flicker.lua
 
 Model 2 Stone
-  at 0.0 1.1 0.0
+  at 0.0 1.1 -2.5
   turn 0.0 0.0 0.0
   size 0.6 0.6 0.6
   color 120.0 200.0 190.0
   shape cube
   script float.lua
 
-Camera 1 Camera
-  at -3.0 1.7 5.0
-  turn 5.0 -25.0 0.0
+Area 2 Doorway
+  at 0.0 0.0 0.0
+  turn 0.0 0.0 0.0
+  size 3.0 3.0 2.0
+  color 255.0 255.0 255.0
+  script doorway.lua
+
+Node 1 Steps
+  at 7.0 0.0 -1.0
+  turn 0.0 0.0 0.0
   size 1.0 1.0 1.0
   color 255.0 255.0 255.0
+
+Model 2 Step 1
+  at 0.0 0.0 1.5
+  turn 0.0 0.0 0.0
+  size 2.4 0.3 0.6
+  color 150.0 150.0 160.0
+  shape cube
+
+Model 2 Step 2
+  at 0.0 0.0 0.9
+  turn 0.0 0.0 0.0
+  size 2.4 0.6 0.6
+  color 150.0 150.0 160.0
+  shape cube
+
+Model 2 Step 3
+  at 0.0 0.0 0.30000000000000004
+  turn 0.0 0.0 0.0
+  size 2.4 0.8999999999999999 0.6
+  color 150.0 150.0 160.0
+  shape cube
+
+Model 2 Step 4
+  at 0.0 0.0 -0.2999999999999998
+  turn 0.0 0.0 0.0
+  size 2.4 1.2 0.6
+  color 150.0 150.0 160.0
+  shape cube
+
+Model 2 Platform
+  at 0.0 0.0 -2.0
+  turn 0.0 0.0 0.0
+  size 2.4 1.2 2.8
+  color 150.0 150.0 160.0
+  shape cube
+
+Model 2 Ramp
+  at -2.9 0.5 -2.0
+  turn 0.0 0.0 20.5
+  size 3.6 0.1 2.4
+  color 150.0 150.0 160.0
+  shape cube
+
+Body 1 Player
+  at -3.0 0.0 5.0
+  turn 0.0 -25.0 0.0
+  size 1.0 1.0 1.0
+  color 255.0 255.0 255.0
+  tall 1.8
+  wide 0.6
   script player.lua
+
+Camera 2 Camera
+  at 0.0 1.65 0.0
+  turn 5.0 0.0 0.0
+  size 1.0 1.0 1.0
+  color 255.0 255.0 255.0
