@@ -11,6 +11,10 @@ for bringing in its files.
 
 To build it: `~/.blood/bin/blood build gravelocke.main -o gravelocke`. To test it: `~/.blood/bin/blood test`.
 
+![The editor](docs/pictures/editor.png)
+
+Where it's going: [the overview](docs/OVERVIEW.md), [the plan for 0.01](docs/PLAN.md) and [the research behind it](docs/RESEARCH.md).
+
 ## A project
 
 | Folder | What goes in it |
