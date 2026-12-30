@@ -172,8 +172,8 @@ fn read_scene(text: str) -> Scene fails { BadScene } {
         }
         if words[0] == "script" {
             let file = line["script ".len()..line.len()].clone()
-            // Scripts sit next to the scene.
-            if file.contains("/") { fail bad }
+            // Scripts have to be inside the project.
+            if file.starts_with("/") || file.contains("..") { fail bad }
             s.nodes[last].script = file
             continue
         }

@@ -1,0 +1,85 @@
+/// The 3D view: the lines and marks drawn on top of it, and clicking on things in it.
+namespace gravelocke
+
+/// Where a spot in the world shows up in the window, if it's in front of the camera.
+fn Editor.on_screen(e: Editor, p: V3) -> Option<(f32, f32)> {
+    let to = p.sub(e.camera.at)
+    let far = to.dot(e.camera.ahead())
+    if far < 0.05 { return .None }
+    let v = e.view()
+    let half = v.h / 2.0 / tan(30.0) / far
+    .Some((v.x + v.w / 2.0 + to.dot(e.camera.right()) * half, v.y + v.h / 2.0 - to.dot(e.camera.up()) * half))
+}
+
+fn Editor.line(mut e: Editor, a: V3, b: V3, color: u32) {
+    // Cut off the part behind the camera.
+    let ahead = e.camera.ahead()
+    let (fa, fb) = (a.sub(e.camera.at).dot(ahead), b.sub(e.camera.at).dot(ahead))
+    let near: f32 = 0.06
+    if fa < near && fb < near { return }
+    let (from, to) = (a, b)
+    if fa < near { from = a.add(b.sub(a).times((near - fa) / (fb - fa))) }
+    if fb < near { to = b.add(a.sub(b).times((near - fb) / (fa - fb))) }
+    if e.on_screen(from) is .Some((ax, ay)) { if e.on_screen(to) is .Some((bx, by)) { e.ui.line(ax, ay, bx, by, color) } }
+}
+
+/// The lines around the picked node, and a mark on every light and camera.
+fn Editor.outlines(mut e: Editor) {
+    let places = e.scene.places()
+    for i in 0..places.len() {
+        let kind = e.scene.nodes[i].kind
+        if kind == .Light || kind == .Camera {
+            if e.on_screen(places[i].at) is .Some((x, y)) {
+                e.ui.box(rect(x - 7.0, y - 7.0, 14.0, 14.0), EDGE)
+                e.ui.box(rect(x - 5.0, y - 5.0, 10.0, 10.0), kind_color(kind))
+            }
+        }
+    }
+    let p = places[e.picked]
+    let kind = e.scene.nodes[e.picked].kind
+    if kind == .Model {
+        let high: f32 = if e.scene.nodes[e.picked].shape == "floor" { 0.0 } else { 1.0 }
+        let round = [(-0.5f32, -0.5f32), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)]
+        for i in 0..4u64 {
+            let ((ax, az), (bx, bz)) = (round[i], round[(i + 1) % 4])
+            e.line(p.spot(v3(ax, 0.0, az)), p.spot(v3(bx, 0.0, bz)), GOLD)
+            e.line(p.spot(v3(ax, high, az)), p.spot(v3(bx, high, bz)), GOLD)
+            e.line(p.spot(v3(ax, 0.0, az)), p.spot(v3(ax, high, az)), GOLD)
+        }
+    }
+    if kind == .Camera {
+        // What it can see, 1 metre away.
+        let round = [(-0.77f32, -0.58f32), (0.77, -0.58), (0.77, 0.58), (-0.77, 0.58)]
+        let (x, y, z) = (p.x.unit(), p.y.unit(), p.z.unit())
+        let middle = p.at.sub(z)
+        for i in 0..4u64 {
+            let ((ax, ay), (bx, by)) = (round[i], round[(i + 1) % 4])
+            let a = middle.add(x.times(ax)).add(y.times(ay))
+            e.line(a, middle.add(x.times(bx)).add(y.times(by)), GOLD)
+            e.line(p.at, a, GOLD)
+        }
+    }
+    // Its own right, up and back.
+    e.line(p.at, p.at.add(p.x.unit()), RED)
+    e.line(p.at, p.at.add(p.y.unit()), GREEN)
+    e.line(p.at, p.at.add(p.z.unit()), BLUE)
+}
+
+/// Picks whatever you click on in the 3D view.
+fn Editor.pick(mut e: Editor) {
+    let v = e.view()
+    if !e.ui.clicked || !e.ui.is_over(v) { return }
+    let places = e.scene.places()
+    for i in 0..places.len() {
+        let kind = e.scene.nodes[i].kind
+        if kind != .Light && kind != .Camera { continue }
+        if e.on_screen(places[i].at) is .Some((x, y)) {
+            if std.f32.abs(x - e.ui.x) < 9.0 && std.f32.abs(y - e.ui.y) < 9.0 {
+                e.picked = i
+                return
+            }
+        }
+    }
+    let (x, y) = ((e.ui.x - v.x) / v.w * 2.0 - 1.0, 1.0 - (e.ui.y - v.y) / v.h * 2.0)
+    e.picked = e.mesh.hit(e.camera.at, e.camera.through(x, y, v.w / v.h)) ?? 0
+}

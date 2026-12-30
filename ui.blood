@@ -23,6 +23,7 @@ struct Ui {
     x: f32
     y: f32
     clicked: bool
+    is_double: bool
     /// True at the moment the button is let go.
     let_go: bool
     /// What the mouse went down on, and where. It stays that until the button is let go.
@@ -33,12 +34,16 @@ struct Ui {
     /// Which box you're typing in, and what's in it.
     typing: str
     typed: Vec<u8>
+    /// Nothing was typed yet, so the first letter replaces what's there.
+    is_fresh: bool
+    /// What was typed when it wasn't in a box.
+    presses: Vec<u32>
     /// Finish typing now, wherever it is.
     is_done: bool
 }
 
 fn new_ui() -> Ui {
-    Ui { out: [], x: 0.0, y: 0.0, clicked: false, let_go: false, hot: "", hot_x: 0.0, hot_value: 0.0, has_moved: false, typing: "", typed: [], is_done: false }
+    Ui { out: [], x: 0.0, y: 0.0, clicked: false, is_double: false, let_go: false, hot: "", hot_x: 0.0, hot_value: 0.0, has_moved: false, typing: "", typed: [], is_fresh: false, presses: [], is_done: false }
 }
 
 /// Starts a new picture.
@@ -47,16 +52,24 @@ fn Ui.begin(mut ui: Ui) needs { Window } {
     ui.out.clear()
     ui.x = Window.pointer_x()
     ui.y = Window.pointer_y()
-    ui.clicked = Window.clicked() == 1
+    ui.clicked = Window.clicked() > 0
+    ui.is_double = Window.clicked() == 2
     ui.let_go = ui.hot != "" && Window.holding() == 0
     ui.is_done = pressed("Return") || pressed("Tab") || held("Left Command") + held("Right Command") > 0.0
-    if ui.typing == "" { return }
+    ui.presses.clear()
     let i: i32 = 0
-    while Window.letter(i) != 0 {
-        if ui.typed.len() < 40 { ui.typed.push((Window.letter(i) & 127).to_u8()) }
+    while Window.press(i) != 0 {
+        let p = Window.press(i)
         i += 1
+        if ui.typing == "" {
+            ui.presses.push(p)
+            continue
+        }
+        let is_back = p & 0xFFFF == 42 && p >= KEY
+        if ui.is_fresh && (is_back || p < 128) { ui.typed.clear() } else if is_back && !ui.typed.is_empty() { ui.typed.truncate(ui.typed.len() - 1) }
+        if p < 128 && ui.typed.len() < 60 { ui.typed.push(p.to_u8()) }
+        ui.is_fresh = false
     }
-    if pressed("Backspace") && !ui.typed.is_empty() { ui.typed.truncate(ui.typed.len() - 1) }
     if pressed("Escape") { ui.typing = "" }
 }
 
@@ -77,14 +90,19 @@ fn Ui.line(mut ui: Ui, ax: f32, ay: f32, bx: f32, by: f32, color: u32) {
     for (x, y) in [(ax + dx, ay + dy), (bx + dx, by + dy), (bx - dx, by - dy), (ax + dx, ay + dy), (bx - dx, by - dy), (ax - dx, ay - dy)] { ui.corner(x, y, -1.0, -1.0, color) }
 }
 
-/// Every letter is 8 wide and 17 high. The font's picture has 16 letters in a row, and 8 rows.
+/// Every letter is 8 wide and 17 high. The font's picture has 16 letters in a row, and 8 rows. The first few
+/// are small pictures: 1 is a closed arrow, 2 is an open one, 4 is a cross, and 6 is a square.
+fn Ui.letter(mut ui: Ui, code: u32, x: f32, y: f32, color: u32) {
+    let (column, row) = ((code % 16).to_f32(), (code / 16).to_f32())
+    for (a, b) in [(0.0f32, 0.0f32), (1.0, 0.0), (1.0, 1.0), (0.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+        ui.corner(x + a * 8.0, y + b * 17.0, (column + a) / 16.0, (row + b) / 8.0, color)
+    }
+}
+
 fn Ui.text(mut ui: Ui, words: str, x: f32, y: f32, color: u32) {
     for i in 0..words.len() {
-        let code = words.byte(i).to_u32() & 127
-        let (column, row) = ((code % 16).to_f32(), (code / 16).to_f32())
-        for (a, b) in [(0.0f32, 0.0f32), (1.0, 0.0), (1.0, 1.0), (0.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
-            ui.corner(x + (i.to_f32() + a) * 8.0, y + b * 17.0, (column + a) / 16.0, (row + b) / 8.0, color)
-        }
+        let b = words.byte(i).to_u32()
+        ui.letter(if b < 128 { b } else { 6 }, x + i.to_f32() * 8.0, y, color)
     }
 }
 
@@ -107,7 +125,10 @@ fn Ui.typing_box(mut ui: Ui, id: str, r: Box) -> Option<str> {
     if ui.typing != id { return .None }
     let words = ui.typed.to_str() ?? ""
     ui.box(r, EDGE)
-    ui.text("${words}_", r.x + 6.0, r.y + 3.0, GOLD)
+    let room = (r.w / 8.0).to_u64() - 2
+    let shown = if words.len() > room { words[words.len() - room..words.len()].clone() } else { words.clone() }
+    if ui.is_fresh { ui.box(rect(r.x + 5.0, r.y + 2.0, shown.len().to_f32() * 8.0 + 2.0, 19.0), PICKED) }
+    ui.text("${shown}_", r.x + 6.0, r.y + 3.0, GOLD)
     if !ui.is_done && !(ui.clicked && !ui.is_over(r)) { return .None }
     ui.typing = ""
     .Some(words.trim().clone())
@@ -117,6 +138,9 @@ fn Ui.type_in(mut ui: Ui, id: str, words: str) {
     ui.typing = id.clone()
     ui.typed.clear()
     ui.typed.push_str(words)
+    ui.is_fresh = true
+    // Whatever was clicked to get here is done with.
+    ui.clicked = false
 }
 
 /// A box with words in it. Click to change them.

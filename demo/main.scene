@@ -56,12 +56,12 @@ Model 2 Roof
   shape pyramid
 
 Light 2 Lantern
-  at 0.0 2.5 1.2
+  at 0.0 2.6 1.2
   turn 0.0 0.0 0.0
   size 1.0 1.0 1.0
   color 255.0 170.0 80.0
-  power 2.0
-  reach 8.0
+  power 5.0
+  reach 10.0
   script flicker.lua
 
 Model 2 Stone

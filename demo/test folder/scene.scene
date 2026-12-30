@@ -1,0 +1,22 @@
+gravelocke scene 1
+
+Node 0 Scene
+  at 0.0 0.0 0.0
+  turn 0.0 0.0 0.0
+  size 1.0 1.0 1.0
+  color 255.0 255.0 255.0
+
+Model 1 Floor
+  at 0.0 0.0 0.0
+  turn 0.0 0.0 0.0
+  size 40.0 1.0 40.0
+  color 140.0 153.0 140.0
+  shape floor
+
+Light 1 Light
+  at 2.0 3.0 2.0
+  turn 0.0 0.0 0.0
+  size 1.0 1.0 1.0
+  color 255.0 255.0 255.0
+  power 1.0
+  reach 14.0

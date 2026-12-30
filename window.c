@@ -1,10 +1,13 @@
 // The window, the graphics card, the keys and the mouse. Blood can't talk to them itself, so SDL does
 // it, and this file sits in between.
 #include <SDL3/SDL.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
+#include <string.h>
 #include "shaders.h"
 
 #define CORNER 32 // The size of one corner in bytes: 8 numbers with 4 bytes each.
-#define ROOM (4 * 1024 * 1024) // The most bytes of corners we can draw at once.
+#define ROOM (8 * 1024 * 1024) // The most bytes of corners we can draw at once.
 
 static SDL_Window *window;
 static SDL_GPUDevice *card;
@@ -24,9 +27,10 @@ static uint32_t canvas_width, canvas_height;
 
 static uint64_t last_time;
 static float seconds, mouse_x, mouse_y, wheel;
-static bool clicked, looking, playing;
-static char letters[32]; // What was typed.
-static int letter_count;
+static int clicks; // 1 when the button goes down, or 2 for a double click.
+static bool can_look, looking, playing;
+static uint32_t presses[64]; // What was typed, in order. code.blood says how to read them.
+static int press_count;
 static bool pressed[SDL_SCANCODE_COUNT];
 
 static SDL_GPUShader *shader(const char *name, SDL_GPUShaderStage stage, uint32_t views, uint32_t pictures) {
@@ -109,22 +113,32 @@ int32_t window_read(void) {
     seconds = SDL_min((now - last_time) / 1e9f, 0.1f);
     last_time = now;
     mouse_x = mouse_y = wheel = 0;
-    clicked = false;
-    letter_count = 0;
+    clicks = 0;
+    press_count = 0;
     SDL_zeroa(pressed);
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
         if (event.type == SDL_EVENT_QUIT) return 0;
-        // Holding backspace keeps deleting. Other keys count once.
-        if (event.type == SDL_EVENT_KEY_DOWN && (!event.key.repeat || event.key.key == SDLK_BACKSPACE)) pressed[event.key.scancode] = true;
-        if (event.type == SDL_EVENT_TEXT_INPUT && !looking)
-            for (const char *c = event.text.text; *c; c++) if (*c >= ' ' && *c < 127 && letter_count < 32) letters[letter_count++] = *c;
+        if (event.type == SDL_EVENT_KEY_DOWN) {
+            SDL_Scancode k = event.key.scancode;
+            SDL_Keymod with = event.key.mod;
+            if (!event.key.repeat) pressed[k] = true;
+            // Letters come separately, below. These are the other keys that matter when you're typing.
+            bool is_edit = (k >= SDL_SCANCODE_RETURN && k <= SDL_SCANCODE_TAB) || (k >= SDL_SCANCODE_HOME && k <= SDL_SCANCODE_UP) || k == SDL_SCANCODE_KP_ENTER;
+            if ((is_edit || (with & SDL_KMOD_GUI)) && press_count < 64)
+                presses[press_count++] = 0x10000 | k | (with & SDL_KMOD_SHIFT ? 0x20000 : 0) | (with & SDL_KMOD_ALT ? 0x40000 : 0) | (with & SDL_KMOD_GUI ? 0x80000 : 0);
+        }
+        if (event.type == SDL_EVENT_TEXT_INPUT && !looking) {
+            // Only take whole letters, as some are more than one byte.
+            size_t n = SDL_strlen(event.text.text);
+            if (press_count + n <= 64) for (size_t i = 0; i < n; i++) presses[press_count++] = (uint8_t)event.text.text[i];
+        }
         if (event.type == SDL_EVENT_MOUSE_WHEEL) wheel += event.wheel.y;
         if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
             // The right button looks around, and so does the left with Option, for trackpads. The pointer
             // hides, so it can't run into an edge.
-            if (event.button.button == SDL_BUTTON_RIGHT || (SDL_GetModState() & SDL_KMOD_ALT)) SDL_SetWindowRelativeMouseMode(window, looking = true);
-            else if (event.button.button == SDL_BUTTON_LEFT) clicked = true;
+            if (can_look && (event.button.button == SDL_BUTTON_RIGHT || (SDL_GetModState() & SDL_KMOD_ALT))) SDL_SetWindowRelativeMouseMode(window, looking = true);
+            else if (event.button.button == SDL_BUTTON_LEFT) clicks = event.button.clicks % 2 ? 1 : 2;
         }
         if (event.type == SDL_EVENT_MOUSE_BUTTON_UP && looking && !playing) SDL_SetWindowRelativeMouseMode(window, looking = false);
         if (event.type == SDL_EVENT_MOUSE_MOTION && looking) mouse_x += event.motion.xrel, mouse_y += event.motion.yrel;
@@ -179,11 +193,12 @@ float window_mouse_y(void) { return mouse_y; }
 
 float window_wheel(void) { return wheel; }
 int32_t window_looking(void) { return looking; }
-int32_t window_clicked(void) { return clicked; }
+int32_t window_clicked(void) { return clicks; }
+void window_can_look(int32_t on) { can_look = on != 0; }
 int32_t window_holding(void) { return !looking && (SDL_GetMouseState(NULL, NULL) & SDL_BUTTON_LMASK) != 0; }
 float window_pointer_x(void) { float x; SDL_GetMouseState(&x, NULL); return x; }
 float window_pointer_y(void) { float y; SDL_GetMouseState(NULL, &y); return y; }
-uint32_t window_letter(int32_t i) { return i < letter_count ? (uint32_t)letters[i] : 0; }
+uint32_t window_press(int32_t i) { return i < press_count ? presses[i] : 0; }
 
 // Sizes are in points. A sharp screen has 2 pixels for each point.
 int32_t window_width(void) { int w = 0; SDL_GetWindowSize(window, &w, NULL); return w; }
@@ -238,25 +253,106 @@ size_t window_home(uint8_t *out, size_t room) {
     return n;
 }
 
-static int by_name(const void *a, const void *b) { return SDL_strcasecmp(*(char *const *)a, *(char *const *)b); }
+// Puts files in the order that the editor lists them: folders first, and what's in a folder right after it.
+static int by_name(const void *left, const void *right) {
+    const char *a = *(char *const *)left, *b = *(char *const *)right;
+    for (;;) {
+        // Compare one folder or file name at a time.
+        size_t n = strcspn(a, "/"), m = strcspn(b, "/");
+        if (!n || !m) return (n != 0) - (m != 0);
+        if ((a[n] == '/') != (b[m] == '/')) return a[n] == '/' ? -1 : 1;
+        int order = SDL_strncasecmp(a, b, SDL_min(n, m));
+        if (!order) order = (n > m) - (n < m);
+        if (!order) order = SDL_strncmp(a, b, n);
+        if (order || a[n] != '/') return order;
+        a += n + 1, b += m + 1;
+    }
+}
 
-// Copies the names of the files in a folder, one on each line, and gives how long that is.
+static char *text_of(const uint8_t *text, size_t length) {
+    char *out = NULL;
+    SDL_asprintf(&out, "%.*s", (int)length, (const char *)text);
+    return out;
+}
+
+// Copies the names of everything in a folder, and in the folders inside it. Each one is on its own line, and
+// folders end with /. Gives how long that is.
 size_t window_files(const uint8_t *folder, size_t length, uint8_t *out, size_t room) {
-    char *path = NULL;
-    SDL_asprintf(&path, "%.*s", (int)length, (const char *)folder);
+    char *path = text_of(folder, length);
     int count = 0;
-    size_t n = 0;
-    char **names = SDL_GlobDirectory(path, "*", 0, &count);
-    if (names) SDL_qsort(names, (size_t)count, sizeof *names, by_name);
+    size_t used = 0;
+    char **found = SDL_GlobDirectory(path, NULL, 0, &count);
+    char **names = SDL_calloc((size_t)count + 1, sizeof *names);
+    for (int i = 0; i < count; i++) {
+        char *full = NULL;
+        SDL_PathInfo info = {0};
+        SDL_asprintf(&full, "%s/%s", path, found[i]);
+        SDL_GetPathInfo(full, &info);
+        SDL_free(full);
+        SDL_asprintf(&names[i], "%s%s", found[i], info.type == SDL_PATHTYPE_DIRECTORY ? "/" : "");
+    }
+    SDL_qsort(names, (size_t)count, sizeof *names, by_name);
     for (int i = 0; i < count; i++) {
         size_t size = SDL_strlen(names[i]);
-        if (n + size + 1 > room) break;
-        SDL_memcpy(out + n, names[i], size);
-        n += size;
-        out[n++] = '\n';
+        if (used + size + 1 <= room) {
+            SDL_memcpy(out + used, names[i], size);
+            used += size;
+            out[used++] = '\n';
+        }
+        SDL_free(names[i]);
     }
     SDL_free(names);
+    SDL_free(found);
     SDL_free(path);
+    return used;
+}
+
+// These change files, and give 1 if it worked.
+int32_t window_new_folder(const uint8_t *path, size_t length) {
+    char *folder = text_of(path, length);
+    bool done = SDL_CreateDirectory(folder);
+    SDL_free(folder);
+    return done;
+}
+int32_t window_rename(const uint8_t *from, size_t from_length, const uint8_t *to, size_t to_length) {
+    char *a = text_of(from, from_length), *b = text_of(to, to_length);
+    bool done = SDL_RenamePath(a, b);
+    SDL_free(a);
+    SDL_free(b);
+    return done;
+}
+
+// Moves a file to the Trash, so you can still get it back. Only Apple's own code can do that, and this is how
+// to call it from C.
+int32_t window_trash(const uint8_t *path, size_t length) {
+    char *file = text_of(path, length);
+    id name = ((id (*)(Class, SEL, const char *))objc_msgSend)(objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), file);
+    id url = ((id (*)(Class, SEL, id))objc_msgSend)(objc_getClass("NSURL"), sel_registerName("fileURLWithPath:"), name);
+    id files = ((id (*)(Class, SEL))objc_msgSend)(objc_getClass("NSFileManager"), sel_registerName("defaultManager"));
+    BOOL done = ((BOOL (*)(id, SEL, id, id *, id *))objc_msgSend)(files, sel_registerName("trashItemAtURL:resultingItemURL:error:"), url, NULL, NULL);
+    SDL_free(file);
+    return done;
+}
+
+// Shows a file in the Finder.
+void window_reveal(const uint8_t *path, size_t length) {
+    char *file = text_of(path, length);
+    SDL_DestroyProcess(SDL_CreateProcess((const char *[]){"/usr/bin/open", "-R", file, NULL}, false));
+    SDL_free(file);
+}
+
+void window_copy(const uint8_t *words, size_t length) {
+    char *text = text_of(words, length);
+    SDL_SetClipboardText(text);
+    SDL_free(text);
+}
+size_t window_paste(uint8_t *out, size_t room) {
+    char *text = SDL_GetClipboardText();
+    size_t n = text ? SDL_strlen(text) : 0;
+    // Better nothing than half of it.
+    if (n > room) n = 0;
+    SDL_memcpy(out, text, n);
+    SDL_free(text);
     return n;
 }
 

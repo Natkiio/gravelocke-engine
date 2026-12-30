@@ -69,3 +69,107 @@ test "clicking finds the nearest shape" {
     assert m.hit(v3(5.0, 3.0, 0.0), v3(0.0, -1.0, 0.0)) == .Some(1u64)
     assert m.hit(v3(0.0, 0.5, 6.0), v3(0.0, 1.0, 0.0)) == .None
 }
+
+/// Types text into an empty script, the way you would. Lines end with Return.
+fn typed(words: str) -> Code {
+    let c = new_code("a.lua", "")
+    for b in bytes(words) { c.press(if b == 10 { KEY + 40 } else { b.to_u32() }, 20) }
+    c
+}
+
+fn words(c: Code) -> str { c.text.to_str() ?? "?" }
+
+test "typing Lua puts the spaces in for you" {
+    let c = typed("function update(me)\nif held(\"W\") then\nme.x = 1\nelse\nme.x = 2\nend\nend")
+    assert words(c) == "function update(me)\n  if held(\"W\") then\n    me.x = 1\n  else\n    me.x = 2\n  end\nend"
+}
+
+test "undo goes back word by word, and redo goes forward again" {
+    let c = typed("one two")
+    c.press(COMMAND + KEY + 29, 20)
+    assert words(c) == "one "
+    while !c.past.is_empty() { c.press(COMMAND + KEY + 29, 20) }
+    assert words(c) == ""
+    for _ in 0..9 { c.press(COMMAND + SHIFT + KEY + 29, 20) }
+    assert words(c) == "one two"
+}
+
+test "selecting, deleting and moving by words" {
+    let c = typed("local speed = 10")
+    c.press(OPTION + SHIFT + KEY + 80, 20)
+    assert c.selected() == (14u64, 16u64)
+    c.press(57, 20)
+    assert words(c) == "local speed = 9"
+    c.press(COMMAND + KEY + 80, 20)
+    c.press(OPTION + KEY + 79, 20)
+    c.press(KEY + 42, 20)
+    assert words(c) == "loca speed = 9"
+}
+
+test "whole lines move in and out, and turn into comments and back" {
+    let c = new_code("a.lua", "a = 1\n\nb = 2\nc = 3")
+    c.press(COMMAND + KEY + 4, 20)
+    c.press(KEY + 43, 20)
+    assert words(c) == "  a = 1\n\n  b = 2\n  c = 3"
+    c.press(SHIFT + KEY + 43, 20)
+    assert words(c) == "a = 1\n\nb = 2\nc = 3"
+    c.go(0, false)
+    c.press(COMMAND + KEY + 56, 20)
+    assert words(c) == "-- a = 1\n\nb = 2\nc = 3"
+    c.press(COMMAND + KEY + 56, 20)
+    assert words(c) == "a = 1\n\nb = 2\nc = 3"
+}
+
+test "letters with accents stay in one piece" {
+    let c = new_code("a.lua", "caf\u{E9}!")
+    c.press(KEY + 77, 20)
+    assert c.column == 5
+    c.press(KEY + 80, 20)
+    c.press(KEY + 42, 20)
+    assert words(c) == "caf!"
+}
+
+test "colours" {
+    assert kinds_of("local x = 12 -- hi") == "444440000033011111"
+    assert kinds_of("a = 'it\\'s' b") == "0000222222200"
+    assert kinds_of("[[a\nb]] --[=[ x ]] ]=] nil") == "22222220111111111111110444"
+    assert kinds_of("me.start") == "55000000"
+}
+
+fn kinds_of(words: str) -> str {
+    let out = ""
+    for k in colors(bytes(words)) { out.push("$k") }
+    out
+}
+
+test "any keys at all leave the text in one piece" (seed: u64, mut random: std.Tape) {
+    let c = new_code("a.lua", "function a()\n  caf\u{E9} = [[x\n]]\nend\n")
+    let keys: [u32; 15] = [80, 79, 82, 81, 75, 78, 74, 77, 42, 76, 40, 43, 56, 29, 4]
+    for _ in 0..200 {
+        let press = if random.pick(3) == 0 { random.pick(95).to_u32() + 32 } else {
+            KEY + keys[random.pick(15)] + random.pick(2).to_u32() * SHIFT + random.pick(2).to_u32() * OPTION + random.pick(2).to_u32() * COMMAND
+        }
+        c.press(press, 5)
+        assert (try c.text.to_str()) is .Ok(_)
+        assert c.caret <= c.text.len() && c.anchor <= c.text.len() && !c.is_inside(c.caret)
+        assert c.kinds.len() == c.text.len()
+    }
+}
+
+test "moving a file or folder changes the scripts in a scene" {
+    assert moved_path("scripts/a.lua", "scripts/", "code/") == "code/a.lua"
+    assert moved_path("scripts/a.lua", "scripts/a.lua", "b.lua") == "b.lua"
+    assert moved_path("scripts2/a.lua", "scripts/", "code/") == "scripts2/a.lua"
+    assert outer_folder("a/b/c.lua") == "a/b/" && outer_folder("a/b/") == "a/" && outer_folder("a/") == "" && outer_folder("a.lua") == ""
+    assert short_name("a/b/") == "b" && short_name("a/c.lua") == "c.lua"
+    let s = sample()
+    s.nodes[4].script = "scripts/a b.lua"
+    let text = moved_scripts(s.write(), "scripts/", "code/")
+    match (try read_scene(text)) {
+        .Ok(t) => {
+            assert t.nodes[4].script == "code/a b.lua"
+            assert t.write() == text
+        }
+        .Err(_) => assert false
+    }
+}

@@ -1,0 +1,122 @@
+/// Questions that have to be answered first, in the middle of the window.
+namespace gravelocke
+
+@derive(Copy, Eq)
+enum Ask { Nothing, Closing, CloseTab, App, Script }
+
+/// Apps that are good for writing code. Only the ones you have are shown.
+const APPS: [str; 11] = [
+    "/Applications/Visual Studio Code.app", "/Applications/Visual Studio.app", "/Applications/Zed.app", "/Applications/Cursor.app", "/Applications/Sublime Text.app",
+    "/Applications/Nova.app", "/Applications/BBEdit.app", "/Applications/CotEditor.app", "/Applications/MacVim.app", "/Applications/Xcode.app", "/System/Applications/TextEdit.app",
+]
+
+/// "/Applications/Zed.app" is "Zed".
+fn app_name(path: str) -> str { (std.path.file_name(path) ?? path.clone()).replace(".app", "") }
+
+fn settings_file() -> str needs { Window } {
+    let out: Vec<u8> = []
+    for _ in 0..4096 { out.push(0) }
+    let n = Window.settings(mut out)
+    out.truncate(n)
+    std.path.join(out.into_str_lossy(), "script_app.txt")
+}
+
+/// Opens a script in your app, or asks which app that is.
+fn Editor.edit_script(mut e: Editor, file: str) needs { Window, std.sys.Fs } {
+    if e.app.is_empty() || !(std.sys.Fs.exists(e.app) ?? false) {
+        e.waiting = file.clone()
+        e.ask = .App
+        return
+    }
+    Window.edit(std.bytes.of_str(e.app), std.bytes.of_str(e.path(file)))
+    e.say("Opened $file in ${app_name(e.app)}.")
+}
+
+fn Editor.pick_app(mut e: Editor) needs { Window, std.sys.Fs } {
+    let found: Vec<str> = []
+    for app in APPS { if std.sys.Fs.exists(app) ?? false { found.push(app.clone()) } }
+    let rows = (found.len() / 2 + found.len() % 2).to_f32()
+    let r = rect(e.w / 2.0 - 230.0, e.h / 2.0 - 80.0 - rows * 18.0, 460.0, 120.0 + rows * 36.0)
+    e.ui.box(rect(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0), GOLD)
+    e.ui.box(r, PANEL)
+    e.ui.text("Which other app do you want to write scripts in?", r.x + 20.0, r.y + 20.0, PALE)
+    let picked = ""
+    for i in 0..found.len() {
+        let spot = rect(r.x + 20.0 + (i % 2).to_f32() * 214.0, r.y + 54.0 + (i / 2).to_f32() * 36.0, 206.0, 30.0)
+        if e.ui.button(app_name(found[i]), spot) { picked = found[i].clone() }
+    }
+    let y = r.y + 64.0 + rows * 36.0
+    if e.ui.button("Another app...", rect(r.x + 20.0, y, 206.0, 30.0)) { Window.ask_app() }
+    if e.ui.button("Cancel", rect(r.x + 234.0, y, 206.0, 30.0)) || pressed("Escape") {
+        e.ask = .Nothing
+        e.waiting = ""
+    }
+    // Did the Mac's own window give us one?
+    let out: Vec<u8> = []
+    for _ in 0..1024 { out.push(0) }
+    let n = Window.picked_app(mut out)
+    out.truncate(n)
+    if n > 0 { picked = out.into_str_lossy() }
+    if picked.is_empty() { return }
+    e.app = picked
+    e.ask = .Nothing
+    if (try std.sys.Fs.write_atomic(settings_file(), std.bytes.of_str(e.app))) is .Ok(_) { e.say("Scripts can open in ${app_name(e.app)} from now on.") } else {
+        e.wrong("Couldn't remember that. Scripts can open in ${app_name(e.app)} until you close Gravelocke.")
+    }
+    if !e.waiting.is_empty() {
+        let file = e.waiting.clone()
+        e.waiting = ""
+        e.edit_script(file)
+    }
+}
+
+/// Lists all the project's scripts, to put one on the picked node.
+fn Editor.choose_script(mut e: Editor) needs { Window } {
+    let scripts: Vec<str> = []
+    for file in e.files { if file.ends_with(".lua") { scripts.push(file.clone()) } }
+    let most: u64 = 12
+    let rows = std.num.min(scripts.len(), most)
+    let tall = 110.0 + std.num.max(rows, 1).to_f32() * 30.0
+    let r = rect(e.w / 2.0 - 200.0, std.f32.round((e.h - tall) / 2.0), 400.0, tall)
+    e.ui.box(rect(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0), GOLD)
+    e.ui.box(r, PANEL)
+    e.ui.text(fit("Choose a script for ${e.scene.nodes[e.picked].name}", r.w - 40.0), r.x + 20.0, r.y + 16.0, PALE)
+    e.ask_scroll = std.num.min(scrolled(e.ask_scroll, Window.wheel()), scripts.len() - rows)
+    let y = r.y + 46.0
+    if scripts.is_empty() { e.ui.text("There are no scripts yet. Make one with New script.", r.x + 20.0, y + 4.0, DIM) }
+    for i in e.ask_scroll..e.ask_scroll + rows {
+        if e.ui.button(fit(scripts[i], r.w - 56.0), rect(r.x + 20.0, y, r.w - 40.0, 26.0)) {
+            e.scene.nodes[e.picked].script = scripts[i].clone()
+            e.say("${e.scene.nodes[e.picked].name} runs ${scripts[i]} when you press Play.")
+            e.ask = .Nothing
+        }
+        y += 30.0
+    }
+    if scripts.len() > most { e.ui.text("Scroll for more", r.x + 20.0, r.y + r.h - 38.0, DIM) }
+    if e.ui.button("Cancel", rect(r.x + r.w - 130.0, r.y + r.h - 44.0, 110.0, 30.0)) || pressed("Escape") { e.ask = .Nothing }
+}
+
+/// Asks about unsaved changes, before the window or a script's tab closes.
+fn Editor.ask_to_save(mut e: Editor) needs { Window, std.sys.Fs } {
+    let is_tab = e.ask == .CloseTab
+    if !is_tab && !e.is_changed() {
+        e.is_closed = true
+        return
+    }
+    let r = rect(e.w / 2.0 - 210.0, e.h / 2.0 - 60.0, 420.0, 120.0)
+    e.ui.box(rect(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0), GOLD)
+    e.ui.box(r, PANEL)
+    let what = if is_tab { "Save ${short_name(e.codes[e.code].path)} first?" } else { "Save your changes before closing?" }
+    e.ui.text(fit(what, r.w - 40.0), r.x + 20.0, r.y + 22.0, PALE)
+    let answer: u32 = 0
+    if e.ui.button("Save", rect(r.x + 20.0, r.y + 70.0, 110.0, 30.0)) { answer = 1 }
+    if e.ui.button("Don't save", rect(r.x + 140.0, r.y + 70.0, 130.0, 30.0)) { answer = 2 }
+    if e.ui.button("Cancel", rect(r.x + 280.0, r.y + 70.0, 110.0, 30.0)) || pressed("Escape") { answer = 3 }
+    if answer == 0 { return }
+    e.ask = .Nothing
+    if answer == 3 { return }
+    if is_tab {
+        let i = e.code
+        if answer == 2 || e.save_code(i) { e.close_code(i) }
+    } else if answer == 2 || e.save_all() { e.is_closed = true }
+}

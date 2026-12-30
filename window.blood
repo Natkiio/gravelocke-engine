@@ -15,14 +15,18 @@ extern service Window {
     fn wheel() -> f32 = "window_wheel"
     /// 1 while the player is looking around with the mouse.
     fn looking() -> i32 = "window_looking"
-    /// 1 at the moment the left button goes down.
+    /// Whether the mouse may look around now.
+    fn can_look(on: i32) = "window_can_look"
+    /// 1 at the moment the left button goes down, or 2 for a double click.
     fn clicked() -> i32 = "window_clicked"
     /// 1 for as long as it stays down.
     fn holding() -> i32 = "window_holding"
     fn pointer_x() -> f32 = "window_pointer_x"
     fn pointer_y() -> f32 = "window_pointer_y"
-    /// The letters typed since last time, one by one, and then 0.
-    fn letter(i: i32) -> u32 = "window_letter"
+    /// What was typed since last time, one by one, and then 0. The numbers are explained in code.blood.
+    fn press(i: i32) -> u32 = "window_press"
+    fn copy(words: [u8]) = "window_copy"
+    fn paste(mut out: [u8]) -> u64 = "window_paste"
 
     /// 1 when play begins, and 0 when it stops.
     fn play(on: i32) = "window_play"
@@ -36,6 +40,10 @@ extern service Window {
     fn density() -> f32 = "window_density"
     fn home(mut out: [u8]) -> u64 = "window_home"
     fn files(folder: [u8], mut out: [u8]) -> u64 = "window_files"
+    fn new_folder(path: [u8]) -> i32 = "window_new_folder"
+    fn rename(from: [u8], to: [u8]) -> i32 = "window_rename"
+    fn trash(path: [u8]) -> i32 = "window_trash"
+    fn reveal(path: [u8]) = "window_reveal"
 
     fn font() -> i32 = "window_font"
     fn picture(pixels: [u8], size: u32) = "window_picture"
@@ -59,13 +67,13 @@ fn home() -> str needs { Window } {
     out.into_str_lossy()
 }
 
-/// The names of the files in a folder.
+/// Everything in a folder, and in the folders inside it. Folders end with /.
 fn files_in(folder: str) -> Vec<str> needs { Window } {
     let out: Vec<u8> = []
-    for _ in 0..65536 { out.push(0) }
+    for _ in 0..262144 { out.push(0) }
     let n = Window.files(std.bytes.of_str(folder), mut out)
     out.truncate(n)
     let names: Vec<str> = []
-    for name in out.into_str_lossy().lines() { if !name.is_empty() && !name.starts_with(".") { names.push(name.clone()) } }
+    for name in out.into_str_lossy().lines() { if !name.is_empty() && !name.starts_with(".") && !name.contains("/.") { names.push(name.clone()) } }
     names
 }

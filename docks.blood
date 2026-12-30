@@ -1,0 +1,202 @@
+/// The panels around the middle: the nodes, the details of the picked one, and the output.
+namespace gravelocke
+
+/// The nodes on the left. Click one to pick it, or drag it onto another to put it inside.
+fn Editor.node_list(mut e: Editor) needs { Window } {
+    let panel = rect(0.0, TOP, LEFT, e.split() - TOP)
+    e.ui.box(panel, PANEL)
+    let x: f32 = 6.0
+    for kind in KINDS {
+        let name = "+${kind.name()}"
+        let wide = name.len().to_f32() * 8.0 + 9.0
+        if e.ui.button(name, rect(x, TOP + 8.0, wide, 24.0)) { e.add(kind) }
+        x += wide + 3.0
+    }
+    let top = TOP + 38.0
+    let room = ((e.split() - top) / ROW).to_u64()
+    let count = e.scene.nodes.len()
+    if e.ui.is_over(panel) { e.scroll = scrolled(e.scroll, Window.wheel()) }
+    e.scroll = std.num.min(e.scroll, if count > room { count - room } else { 0 })
+    let dropped: Option<u64> = .None
+    for i in e.scroll..std.num.min(count, e.scroll + room) {
+        let r = rect(0.0, top + (i - e.scroll).to_f32() * ROW, LEFT, ROW)
+        let over = e.ui.is_over(r)
+        if i == e.picked { e.ui.box(r, PICKED) } else if over { e.ui.box(r, BUTTON) }
+        let n = e.scene.nodes[i]
+        let x = 12.0 + std.f32.min(n.depth.to_f32() * 14.0, 130.0)
+        let color = kind_color(n.kind)
+        let words = fit(n.name, LEFT - x - 20.0)
+        e.ui.box(rect(x, r.y + 8.0, 7.0, 7.0), color)
+        e.ui.text(words, x + 14.0, r.y + 3.0, PALE)
+        if over && e.ui.clicked {
+            e.picked = i
+            e.ui.hot = "node"
+            e.ui.hot_x = e.ui.y
+        }
+        if over && e.ui.let_go && e.ui.hot == "node" { dropped = .Some(i) }
+        if over && e.ui.let_go && e.ui.hot == "file" { e.attach(i) }
+    }
+    if e.ui.hot != "node" { return }
+    if dropped is .Some(i) && i != e.picked && i != e.parent(e.picked) {
+        let to = e.scene.nodes[i].name.clone()
+        let before = e.scene.write()
+        e.picked = e.scene.move_into(e.picked, i)
+        if e.scene.write() == before { e.wrong("A node can't go inside itself.") } else { e.say("It's inside $to now, and moves along with it.") }
+    }
+}
+
+fn kind_color(kind: Kind) -> u32 {
+    match kind {
+        .Node => DIM
+        .Model => BLUE
+        .Light => GOLD
+        .Camera => GREEN
+    }
+}
+
+/// Three numbers in a row. Gives what they are now.
+fn Editor.three(mut e: Editor, label: str, y: f32, v: V3, step: f32) -> V3 {
+    let x = e.w - RIGHT + 12.0
+    e.ui.text(label, x, y, DIM)
+    let wide = (RIGHT - 36.0) / 3.0
+    v3(
+        e.ui.number("$label x", rect(x, y + 19.0, wide, 23.0), v.x, step, RED), e.ui.number("$label y", rect(x + wide + 6.0, y + 19.0, wide, 23.0), v.y, step, GREEN)
+        e.ui.number("$label z", rect(x + wide * 2.0 + 12.0, y + 19.0, wide, 23.0), v.z, step, BLUE)
+    )
+}
+
+/// Everything about the picked node, on the right.
+fn Editor.details(mut e: Editor) needs { Window, std.sys.Fs } {
+    e.ui.box(rect(e.w - RIGHT, TOP, RIGHT, e.h - TOP), PANEL)
+    let i = e.picked
+    let x = e.w - RIGHT + 12.0
+    let wide = RIGHT - 24.0
+    let n = e.scene.nodes[i].clone()
+    e.ui.text(n.kind.name(), x, TOP + 10.0, kind_color(n.kind))
+    if e.ui.words("name", rect(x, TOP + 31.0, wide, 23.0), n.name) is .Some(name) { if !name.is_empty() { n.name = name } }
+    // The script comes first, as it's what makes a node do things.
+    let y = TOP + 62.0
+    let tall: f32 = if n.script.is_empty() { 82.0 } else { 54.0 }
+    e.script_part(mut n, x, y, wide)
+    y += tall
+    n.at = e.three("Position", y, n.at, 0.05)
+    n.turn = e.three("Turn", y + 48.0, n.turn, 1.0)
+    n.size = e.three("Size", y + 96.0, n.size, 0.05)
+    y += 144.0
+    if n.kind == .Model || n.kind == .Light {
+        n.color = e.three("Color", y, n.color, 1.0)
+        n.tidy()
+        let shown = n.color.x.to_u32() * 65536 + n.color.y.to_u32() * 256 + n.color.z.to_u32()
+        e.ui.box(rect(x + 48.0, y + 1.0, wide - 48.0, 14.0), shown)
+        y += 48.0
+    }
+    if n.kind == .Model {
+        e.ui.text("Shape", x, y, DIM)
+        for j in 0..4u64 {
+            let spot = rect(x + (j % 2).to_f32() * (wide / 2.0 + 3.0), y + 19.0 + (j / 2).to_f32() * 29.0, wide / 2.0 - 3.0, 25.0)
+            if e.ui.button(SHAPES[j], spot) { n.shape = SHAPES[j].clone() }
+            if n.shape == SHAPES[j] { e.ui.box(rect(spot.x, spot.y + 23.0, spot.w, 2.0), GOLD) }
+        }
+        y += 86.0
+    }
+    if n.kind == .Light {
+        e.ui.text("Brightness", x, y, DIM)
+        e.ui.text("Reach in metres", x + wide / 2.0 + 3.0, y, DIM)
+        n.power = e.ui.number("power", rect(x, y + 19.0, wide / 2.0 - 3.0, 23.0), n.power, 0.05, GOLD)
+        n.reach = e.ui.number("reach", rect(x + wide / 2.0 + 3.0, y + 19.0, wide / 2.0 - 3.0, 23.0), n.reach, 0.1, GOLD)
+        y += 48.0
+    }
+    if n.kind == .Camera {
+        if e.ui.button("Look through it", rect(x, y + 4.0, wide, 26.0)) { e.camera = see_from(e.scene.places()[i]) }
+        y += 38.0
+    }
+    n.tidy()
+    e.scene.nodes[i] = move n
+}
+
+/// Which script is on a node, and the buttons to change that.
+fn Editor.script_part(mut e: Editor, mut n: Node, x: f32, y: f32, wide: f32) needs { Window, std.sys.Fs } {
+    e.ui.text("Script", x, y, DIM)
+    if !n.script.is_empty() && !e.has_file(n.script) { e.ui.text("this file is missing", x + 60.0, y, RED) }
+    let spot = rect(x, y + 19.0, wide, 25.0)
+    if !n.script.is_empty() {
+        if e.ui.button(fit("Open ${n.script}", wide - 50.0), rect(x, spot.y, wide - 40.0, 25.0)) { e.open_code(n.script) }
+        if e.ui.button("x", rect(x + wide - 34.0, spot.y, 34.0, 25.0)) { n.script = "" }
+        return
+    }
+    if e.ui.is_over(rect(x, y, wide, 100.0)) && e.ui.let_go && e.ui.hot == "file" && e.picked_file.ends_with(".lua") {
+        n.script = e.picked_file.clone()
+        return
+    }
+    if e.ui.button("New script", spot) {
+        // Named after the node: "Left pillar" gets left_pillar.lua. It goes in the scripts folder, if there is one.
+        let name = n.name.replace(" ", "_").replace("/", "_").replace(".", "_").lower()
+        let folder = if e.has_file("scripts/") { "scripts/" } else { "" }
+        let file = e.free_path("$folder$name", ".lua")
+        if !((try std.sys.Fs.write_atomic(e.path(file), std.bytes.of_str(NEW_SCRIPT))) is .Ok(_)) {
+            e.wrong("Couldn't make $file")
+            return
+        }
+        n.script = file.clone()
+        e.list_files()
+        e.pick_file(file)
+        e.open_code(file)
+        return
+    }
+    if e.ui.button("Choose script...", rect(x, spot.y + 29.0, wide, 25.0)) {
+        e.ask = .Script
+        e.ask_scroll = 0
+    }
+}
+
+/// Puts the script you're dragging on node `i`.
+fn Editor.attach(mut e: Editor, i: u64) {
+    if !e.picked_file.ends_with(".lua") { return }
+    e.scene.nodes[i].script = e.picked_file.clone()
+    e.picked = i
+    e.say("${e.scene.nodes[i].name} runs ${e.picked_file} when you press Play.")
+}
+
+/// What the editor and the scripts have to say, under the middle. The newest is at the bottom.
+struct Said { words: str, is_wrong: bool, times: u32 }
+
+fn Editor.log(mut e: Editor, words: str, is_wrong: bool) {
+    // A script that prints the same thing all the time gets one line, with how many times it was.
+    let last = e.said.len()
+    if last > 0 && e.said[last - 1].words == words { e.said[last - 1].times += 1 } else { e.said.push(Said { words: words.clone(), is_wrong: is_wrong, times: 1 }) }
+    if e.said.len() > 200 { let _ = try e.said.remove(0) }
+}
+
+fn Editor.say(mut e: Editor, words: str) { e.log(words, false) }
+fn Editor.wrong(mut e: Editor, words: str) { e.log(words, true) }
+
+fn Editor.output(mut e: Editor) {
+    let r = rect(LEFT, e.h - BOTTOM, e.w - LEFT - RIGHT, BOTTOM)
+    e.ui.box(r, PANEL)
+    e.ui.box(rect(r.x, r.y, r.w, 1.0), EDGE)
+    e.ui.text("Output", r.x + 12.0, r.y + 6.0, DIM)
+    let most = ((r.w - 24.0) / 8.0).to_u64()
+    let y = e.h - 24.0
+    let i = e.said.len()
+    while i > 0 && y > r.y + 22.0 {
+        i -= 1
+        let times = if e.said[i].times > 1 { "  (${e.said[i].times} times)" } else { "" }
+        let words = "${e.said[i].words}$times"
+        // Long ones go on over more than one line.
+        let parts: u64 = std.num.max((words.len() + most - 1) / most, 1)
+        let part = parts
+        while part > 0 {
+            part -= 1
+            let ink = if e.said[i].is_wrong { RED } else if i + 1 == e.said.len() { GOLD } else { DIM }
+            if y > r.y + 22.0 { e.ui.text(fit_part(words, part * most, most), r.x + 12.0, y, ink) }
+            y -= 19.0
+        }
+    }
+}
+
+/// Part of a text. The spots are bytes, so that letters like é can't break it.
+fn fit_part(words: str, from: u64, most: u64) -> str {
+    let part: Vec<u8> = []
+    for i in from..std.num.min(from + most, words.len()) { part.push(words.byte(i)) }
+    part.into_str_lossy()
+}

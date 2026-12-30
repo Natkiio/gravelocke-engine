@@ -1,0 +1,246 @@
+/// The project's files, at the bottom left. Folders end with /, and "" is the project itself.
+namespace gravelocke
+
+/// The folder that a file is in. A folder is its own.
+fn folder_of(path: str) -> str {
+    if path.ends_with("/") { return path.clone() }
+    let slash = path.rfind("/") ?? path.len()
+    if slash < path.len() { path[0..slash + 1].clone() } else { "" }
+}
+
+/// The folder around a file or folder.
+fn outer_folder(path: str) -> str { if path.ends_with("/") { folder_of(path[0..path.len() - 1].clone()) } else { folder_of(path) } }
+
+/// "scripts/player.lua" is "player.lua", and "scripts/" is "scripts".
+fn short_name(path: str) -> str {
+    let start = outer_folder(path).len()
+    let end = if path.ends_with("/") { path.len() - 1 } else { path.len() }
+    if start < end { path[start..end].clone() } else { "" }
+}
+
+/// Where `path` is, now that `from` has moved to `to`.
+fn moved_path(path: str, from: str, to: str) -> str {
+    if path == from { return to.clone() }
+    if !from.ends_with("/") || !path.starts_with(from) { return path.clone() }
+    "$to${path[from.len()..path.len()]}"
+}
+
+/// Puts the new place of a script in a scene's text.
+fn moved_scripts(text: str, from: str, to: str) -> str {
+    let out = ""
+    for line in text.lines() {
+        let words = line.trim()
+        if words.starts_with("script ") {
+            let file = words["script ".len()..words.len()].clone()
+            out.push("  script ${moved_path(file, from, to)}\n")
+        } else { out.push("$line\n") }
+    }
+    out
+}
+
+fn Editor.list_files(mut e: Editor) needs { Window } { e.files = files_in(e.folder) }
+
+/// A path that isn't taken yet: "scripts/script.lua", then "scripts/script2.lua".
+fn Editor.free_path(e: Editor, start: str, ending: str) -> str needs { std.sys.Fs } {
+    let path = "$start$ending"
+    let i: u64 = 2
+    while std.sys.Fs.exists(e.path(path)) ?? true {
+        path = "$start$i$ending"
+        i += 1
+    }
+    path
+}
+
+/// Picks a file in the list, and opens the folders around it so that you can see it.
+fn Editor.pick_file(mut e: Editor, path: str) {
+    e.picked_file = path.clone()
+    e.is_file_lost = true
+    let still: Vec<str> = []
+    for folder in e.closed { if path == folder || !path.starts_with(folder) { still.push(folder.clone()) } }
+    e.closed = move still
+}
+
+/// Makes a file or a folder where you are in the list, and lets you name it.
+fn Editor.new_file(mut e: Editor, name: str, ending: str, text: str) needs { Window, std.sys.Fs } {
+    let path = e.free_path("${folder_of(e.picked_file)}$name", ending)
+    let done = if ending == "/" { Window.new_folder(std.bytes.of_str(e.path(path))) == 1 } else { (try std.sys.Fs.write_atomic(e.path(path), std.bytes.of_str(text))) is .Ok(_) }
+    if !done {
+        e.wrong("Couldn't make $path")
+        return
+    }
+    e.list_files()
+    e.pick_file(path)
+    if ending == ".lua" { e.open_code(path) }
+    e.ui.type_in("rename", short_name(path))
+}
+
+/// Moves or renames a file or folder, and tells everything that uses it.
+fn Editor.move_file(mut e: Editor, from: str, to: str) needs { Window, std.sys.Fs } {
+    if from == to || from.is_empty() { return }
+    if from.ends_with("/") && to.starts_with(from) {
+        e.wrong("A folder can't go inside itself.")
+        return
+    }
+    if std.sys.Fs.exists(e.path(to)) ?? true {
+        e.wrong("There's already a file called $to")
+        return
+    }
+    if Window.rename(std.bytes.of_str(e.path(from)), std.bytes.of_str(e.path(to))) == 0 {
+        e.wrong("Couldn't move $from")
+        return
+    }
+    e.list_files()
+    // The scenes on disk, the one that's open, and how it was before, for undo.
+    for i in 0..e.files.len() {
+        if !e.files[i].ends_with(".scene") { continue }
+        let path = e.path(e.files[i])
+        let text = std.sys.Fs.read_text(path) ?? ""
+        let new = moved_scripts(text, from, to)
+        if new != text && !((try std.sys.Fs.write_atomic(path, std.bytes.of_str(new))) is .Ok(_)) { e.wrong("Couldn't change ${e.files[i]}, which uses $from") }
+    }
+    for n in mut e.scene.nodes { n.script = moved_path(n.script, from, to) }
+    e.now = moved_scripts(e.now, from, to)
+    e.saved = moved_scripts(e.saved, from, to)
+    for i in 0..e.past.len() { e.past[i] = moved_scripts(e.past[i], from, to) }
+    for i in 0..e.future.len() { e.future[i] = moved_scripts(e.future[i], from, to) }
+    for c in mut e.codes { c.path = moved_path(c.path, from, to) }
+    for i in 0..e.closed.len() { e.closed[i] = moved_path(e.closed[i], from, to) }
+    e.file = moved_path(e.file, from, to)
+    e.pick_file(to)
+    e.say("$from is now $to")
+}
+
+fn Editor.rename_file(mut e: Editor, path: str, name: str) needs { Window, std.sys.Fs } {
+    if name.is_empty() || name == short_name(path) { return }
+    if name.contains("/") || name.contains(":") || name.contains("..") || name.starts_with(".") {
+        e.wrong("A name can't start with a dot, or have / : or .. in it.")
+        return
+    }
+    // Keep the ending, so that a script stays a script.
+    let old = short_name(path)
+    let dot = old.rfind(".") ?? old.len()
+    let ending = if path.ends_with("/") { "/" } else if name.contains(".") { "" } else { old[dot..old.len()].clone() }
+    e.move_file(path, "${outer_folder(path)}$name$ending")
+}
+
+fn Editor.delete_file(mut e: Editor) needs { Window } {
+    let path = e.picked_file.clone()
+    if path.is_empty() { return }
+    if Window.trash(std.bytes.of_str(e.path(path))) == 0 {
+        e.wrong("Couldn't move $path to the Trash")
+        return
+    }
+    // What's open stays open if you'd lose changes. Saving it puts it back.
+    let i: u64 = 0
+    while i < e.codes.len() { if moved_path(e.codes[i].path, path, "") != e.codes[i].path && !e.codes[i].is_changed() { e.close_code(i) } else { i += 1 } }
+    if moved_path(e.file, path, "") != e.file { e.saved = "" }
+    e.list_files()
+    e.picked_file = outer_folder(path)
+    e.say("Moved $path to the Trash")
+}
+
+fn Editor.open_file(mut e: Editor, path: str) needs { Window, std.sys.Fs } {
+    if path.ends_with(".scene") {
+        if path == e.file { e.is_script = false } else if e.now != e.saved { e.wrong("Save this scene first, with Command S.") } else {
+            let _ = e.open(path)
+            e.is_script = false
+        }
+    } else if path.ends_with(".lua") || path.ends_with(".txt") || path.ends_with(".md") { e.open_code(path) } else { e.say("Gravelocke can't open ${short_name(path)} yet.") }
+}
+
+/// Which files show: the ones that aren't in a closed folder.
+fn Editor.shown_files(e: Editor) -> Vec<str> {
+    let out: Vec<str> = [""]
+    for path in e.files {
+        let is_shown = true
+        for folder in e.closed { if path != folder && path.starts_with(folder) { is_shown = false } }
+        if is_shown { out.push(path.clone()) }
+    }
+    out
+}
+
+fn Editor.file_dock(mut e: Editor) needs { Window, std.sys.Fs } {
+    let top = e.split()
+    let dock = rect(0.0, top, LEFT, e.h - top)
+    e.ui.box(dock, PANEL)
+    e.ui.box(rect(0.0, top, LEFT, 2.0), EDGE)
+    if e.ui.button("+Script", rect(6.0, top + 8.0, 78.0, 24.0)) { e.new_file("script", ".lua", NEW_SCRIPT) }
+    if e.ui.button("+Scene", rect(88.0, top + 8.0, 74.0, 24.0)) { e.new_file("scene", ".scene", starter_scene().write()) }
+    if e.ui.button("+Folder", rect(166.0, top + 8.0, 78.0, 24.0)) { e.new_file("folder", "/", "") }
+    if e.ui.button("Rename", rect(6.0, top + 36.0, 78.0, 24.0)) && !e.picked_file.is_empty() { e.ui.type_in("rename", short_name(e.picked_file)) }
+    if e.ui.button("Delete", rect(88.0, top + 36.0, 74.0, 24.0)) { e.delete_file() }
+    if e.ui.button("Finder", rect(166.0, top + 36.0, 78.0, 24.0)) { Window.reveal(std.bytes.of_str(e.path(e.picked_file))) }
+
+    let shown = e.shown_files()
+    let first = top + 66.0
+    let room = ((e.h - first) / ROW).to_u64()
+    if e.ui.is_over(dock) { e.file_scroll = scrolled(e.file_scroll, Window.wheel()) }
+    if e.is_file_lost {
+        e.is_file_lost = false
+        for i in 0..shown.len() {
+            if shown[i] != e.picked_file { continue }
+            if i < e.file_scroll { e.file_scroll = i }
+            if i >= e.file_scroll + room { e.file_scroll = i + 1 - room }
+        }
+    }
+    e.file_scroll = std.num.min(e.file_scroll, if shown.len() > room { shown.len() - room } else { 0 })
+    let dropped: Option<str> = .None
+    let toggled = ""
+    let opened = ""
+    for i in e.file_scroll..std.num.min(shown.len(), e.file_scroll + room) {
+        let path = shown[i].clone()
+        let r = rect(0.0, first + (i - e.file_scroll).to_f32() * ROW, LEFT, ROW)
+        let over = e.ui.is_over(r)
+        let is_folder = path.is_empty() || path.ends_with("/")
+        let depth: u64 = if path.is_empty() { 0 } else { 1 }
+        for j in 0..path.len() { if path.byte(j) == 47 && j + 1 < path.len() { depth += 1 } }
+        let x = 8.0 + std.f32.min(depth.to_f32() * 14.0, 120.0)
+        if path == e.picked_file { e.ui.box(r, PICKED) } else if over { e.ui.box(r, BUTTON) }
+        if path == e.picked_file && e.ui.typing == "rename" {
+            if e.ui.typing_box("rename", rect(x + 12.0, r.y, LEFT - x - 18.0, ROW)) is .Some(name) {
+                e.rename_file(path, name)
+                return
+            }
+            continue
+        }
+        let is_closed = false
+        for folder in e.closed { if folder == path { is_closed = true } }
+        if is_folder { e.ui.letter(if is_closed { 1 } else { 2 }, x, r.y + 3.0, GOLD) } else {
+            e.ui.box(rect(x + 1.0, r.y + 8.0, 7.0, 7.0), if path.ends_with(".scene") { GREEN } else if path.ends_with(".lua") { BLUE } else { DIM })
+        }
+        let name = if path.is_empty() { short_name(e.folder) } else { short_name(path) }
+        e.ui.text(fit(name, LEFT - x - 22.0), x + 14.0, r.y + 3.0, if path == e.file { GOLD } else { PALE })
+        // How many nodes in this scene run it.
+        let uses: u64 = 0
+        for n in e.scene.nodes { if !n.script.is_empty() && n.script == path { uses += 1 } }
+        if uses > 0 {
+            let count = if uses == 1 { "1 node" } else { "$uses nodes" }
+            if name.len() + count.len() < 26 { e.ui.text(count, LEFT - 10.0 - count.len().to_f32() * 8.0, r.y + 3.0, DIM) }
+        }
+        if over && e.ui.clicked {
+            let is_arrow = is_folder && e.ui.x < x + 14.0
+            if !path.is_empty() && is_folder && (is_arrow || e.ui.is_double) { toggled = path.clone() }
+            if !is_folder && e.ui.is_double { opened = path.clone() }
+            e.picked_file = path.clone()
+            if !path.is_empty() {
+                e.ui.hot = "file"
+                e.ui.hot_x = e.ui.y
+            }
+        }
+        if over && e.ui.let_go && e.ui.hot == "file" { dropped = .Some(folder_of(path)) }
+    }
+    if !toggled.is_empty() {
+        let still: Vec<str> = []
+        for folder in e.closed { if folder != toggled { still.push(folder.clone()) } }
+        if still.len() == e.closed.len() { still.push(toggled) }
+        e.closed = move still
+    }
+    if !opened.is_empty() { e.open_file(opened) }
+    if dropped is .Some(folder) {
+        let path = e.picked_file.clone()
+        if folder != path && folder != outer_folder(path) { e.move_file(path, "$folder${short_name(path)}${if path.ends_with("/") { "/" } else { "" }}") }
+    }
+}
+
+/// How far a list has moved after the mouse wheel.
+fn scrolled(now: u64, wheel: f32) -> u64 { if wheel < 0.0 { now + 1 } else if wheel > 0.0 && now > 0 { now - 1 } else { now } }

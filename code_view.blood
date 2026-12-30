@@ -1,0 +1,267 @@
+/// The Script view: tabs along the top, and the code under them.
+namespace gravelocke
+
+const TABS: f32 = 34.0
+const LINE: f32 = 19.0
+/// Where the code starts, after the line numbers.
+const GUTTER: f32 = 50.0
+
+/// Reads a file as text, or gives nothing if it isn't text.
+fn Editor.read_code(e: Editor, path: str) -> Option<str> needs { std.sys.Fs } {
+    let words = std.sys.Fs.read_text(e.path(path)) catch { _ => return .None }
+    .Some(words.replace("\r", ""))
+}
+
+fn Editor.open_code(mut e: Editor, path: str) needs { std.sys.Fs } {
+    let at = e.codes.len()
+    for i in 0..e.codes.len() { if e.codes[i].path == path { at = i } }
+    if at == e.codes.len() {
+        if e.read_code(path) is .Some(words) { e.codes.push(new_code(path, words)) } else {
+            e.wrong("Couldn't open $path")
+            return
+        }
+    }
+    e.code = at
+    e.is_script = true
+    e.has_code_focus = true
+}
+
+fn Editor.close_code(mut e: Editor, i: u64) {
+    let _ = try e.codes.remove(i)
+    if e.code > i || e.code > 0 && e.code >= e.codes.len() { e.code -= 1 }
+}
+
+fn Editor.save_code(mut e: Editor, i: u64) -> bool needs { std.sys.Fs } {
+    if !e.codes[i].is_changed() { return true }
+    let path = e.codes[i].path.clone()
+    if e.read_code(path) is .Some(disk) {
+        let there = bytes(disk)
+        if there != e.codes[i].saved {
+            // Next time, it's on purpose.
+            e.codes[i].saved = move there
+            e.wrong("Another app changed $path while you were changing it here. Save again to keep yours, or close its tab to keep theirs.")
+            return false
+        }
+    }
+    if !((try std.sys.Fs.write_atomic(e.path(path), e.codes[i].text)) is .Ok(_)) {
+        e.wrong("Couldn't save $path")
+        return false
+    }
+    e.codes[i].saved = e.codes[i].text.clone()
+    e.say("Saved $path")
+    true
+}
+
+/// Reads files again that changed in another app, unless you've changed them here too.
+fn Editor.check_codes(mut e: Editor) needs { std.sys.Fs } {
+    for i in 0..e.codes.len() {
+        if e.codes[i].is_changed() { continue }
+        if e.read_code(e.codes[i].path) is .Some(disk) {
+            let there = bytes(disk)
+            if there == e.codes[i].saved { continue }
+            let (line, column) = (e.codes[i].line_of(e.codes[i].caret), e.codes[i].column)
+            e.codes[i].remember()
+            e.codes[i].text = there.clone()
+            e.codes[i].saved = move there
+            e.codes[i].refresh()
+            let at = e.codes[i].spot(line, column)
+            e.codes[i].go(at, false)
+            e.say("${e.codes[i].path} changed in another app, so it was read again.")
+        }
+    }
+}
+
+/// Shows a mistake. If it says which script and line it's on, that line opens.
+fn Editor.mistake(mut e: Editor, words: str) needs { std.sys.Fs } {
+    e.wrong(words)
+    let parts = words.split(":")
+    if parts.len() < 3 || !e.has_file(parts[0]) { return }
+    let line = std.num.parse_u64(parts[1]) ?? 0
+    if line == 0 { return }
+    e.open_code(parts[0])
+    let i = e.code
+    if e.codes[i].path != parts[0] { return }
+    let at = e.codes[i].spot(line - 1, 0)
+    e.codes[i].go(at, false)
+    e.codes[i].wrong = line
+    e.is_code_lost = true
+}
+
+fn kind_ink(kind: u8) -> u32 {
+    if kind == COMMENT { 0x7D8794 } else if kind == WORDS { 0xA5D07C } else if kind == NUMBER { 0xE8A06A } else if kind == KEYWORD { 0xE57C93 } else if kind == ENGINE { 0x7CB8F0 } else { PALE }
+}
+
+fn Editor.code_panel(mut e: Editor, is_busy: bool) needs { Window, std.sys.Fs } {
+    let v = e.view()
+    e.ui.box(v, EDGE)
+    e.ui.box(rect(v.x, v.y, v.w, TABS), PANEL)
+    // The way out to your own editor.
+    let app = if e.app.is_empty() { "another app" } else { app_name(e.app) }
+    let label = "Open in $app"
+    let wide = label.len().to_f32() * 8.0 + 16.0
+    let right = v.x + v.w - wide - 34.0
+    if !e.codes.is_empty() {
+        if e.ui.button(label, rect(right, v.y + 5.0, wide, 24.0)) {
+            if e.save_code(e.code) { e.edit_script(e.codes[e.code].path.clone()) }
+        }
+        if e.ui.button("...", rect(right + wide + 2.0, v.y + 5.0, 30.0, 24.0)) { e.ask = .App }
+    }
+    let x = v.x + 4.0
+    let closing: Option<u64> = .None
+    for i in 0..e.codes.len() {
+        let name = if e.codes[i].is_changed() { "${short_name(e.codes[i].path)} *" } else { short_name(e.codes[i].path) }
+        let r = rect(x, v.y + 5.0, name.len().to_f32() * 8.0 + 40.0, TABS - 5.0)
+        if r.x + r.w > right - 6.0 { break }
+        e.ui.box(r, if i == e.code { EDGE } else { BUTTON })
+        e.ui.text(name, r.x + 10.0, r.y + 6.0, if i == e.code { PALE } else { DIM })
+        let cross = rect(r.x + r.w - 24.0, r.y, 24.0, r.h)
+        e.ui.letter(4, cross.x + 6.0, r.y + 6.0, if e.ui.is_over(cross) { RED } else { DIM })
+        if e.ui.clicked && e.ui.is_over(cross) { closing = .Some(i) } else if e.ui.clicked && e.ui.is_over(r) {
+            e.code = i
+            e.has_code_focus = true
+        }
+        x += r.w + 3.0
+    }
+    if closing is .Some(i) {
+        e.code = i
+        if e.codes[i].is_changed() { e.ask = .CloseTab } else { e.close_code(i) }
+    }
+    if e.codes.is_empty() {
+        e.ui.text("Double-click a script in the files on the left to open it.", v.x + 24.0, v.y + TABS + 24.0, DIM)
+        return
+    }
+    if e.codes[e.code].path.ends_with(".lua") { e.runs_on(rect(v.x, v.y + TABS, v.w, 28.0)) }
+    let page = rect(v.x, v.y + TABS + 28.0, v.w, v.h - TABS - 28.0)
+    e.write_code(page, is_busy)
+}
+
+/// Which nodes run the script you're looking at. Click one to pick it.
+fn Editor.runs_on(mut e: Editor, r: Box) {
+    let file = e.codes[e.code].path.clone()
+    let y = r.y + 6.0
+    e.ui.text("Runs on", r.x + 12.0, y, DIM)
+    let x = r.x + 78.0
+    let is_used = false
+    let is_on_picked = e.scene.nodes[e.picked].script == file
+    // Leave room for the button on the right.
+    let name = fit(e.scene.nodes[e.picked].name, 160.0)
+    let label = "Put it on $name"
+    let wide = label.len().to_f32() * 8.0 + 16.0
+    let end = r.x + r.w - 6.0 - if is_on_picked { 0.0 } else { wide + 8.0 }
+    for i in 0..e.scene.nodes.len() {
+        if e.scene.nodes[i].script != file { continue }
+        is_used = true
+        let node = e.scene.nodes[i].name.clone()
+        let spot = rect(x, r.y + 3.0, node.len().to_f32() * 8.0 + 14.0, 22.0)
+        if spot.x + spot.w > end {
+            e.ui.text("...", x, y, DIM)
+            break
+        }
+        if e.ui.button(node, spot) { e.picked = i }
+        if i == e.picked { e.ui.box(rect(spot.x, spot.y + 20.0, spot.w, 2.0), GOLD) }
+        x += spot.w + 6.0
+    }
+    if !is_used { e.ui.text("nothing yet", x, y, GOLD) }
+    if !is_on_picked && e.ui.button(label, rect(end + 8.0, r.y + 3.0, wide, 22.0)) {
+        e.scene.nodes[e.picked].script = file.clone()
+        e.say("$name runs $file when you press Play.")
+    }
+}
+
+/// The code itself: what you type and click, and how it looks.
+fn Editor.write_code(mut e: Editor, page: Box, is_busy: bool) needs { Window } {
+    let i = e.code
+    let rows = (page.h / LINE).to_u64()
+    let columns = ((page.w - GUTTER - 14.0) / 8.0).to_u64()
+    let has_focus = e.has_code_focus && e.ui.typing == "" && !is_busy
+
+    if has_focus {
+        for j in 0..e.ui.presses.len() {
+            let p = e.ui.presses[j]
+            let (from, to) = e.codes[i].selected()
+            let key = if p >= KEY && p & COMMAND != 0 { p & 0xFFFF } else { 0 }
+            if key == 6 || key == 27 {
+                // Copy, or cut.
+                if from != to { Window.copy(e.codes[i].text[from..to]) }
+                if key == 27 && from != to { e.codes[i].type_in([]) }
+            } else if key == 25 { e.codes[i].type_in(pasted()) } else { e.codes[i].press(p, rows) }
+            e.is_code_lost = true
+        }
+    }
+
+    // The mouse.
+    let left = e.codes[i].left
+    if e.ui.clicked && e.ui.is_over(page) || e.ui.hot == "code" {
+        let y = (e.ui.y - page.y) / LINE + e.codes[i].top
+        let x = (e.ui.x - page.x - GUTTER) / 8.0 + 0.5
+        let line = std.f32.max(y, 0.0).to_u64()
+        let at = e.codes[i].spot(line, left + std.f32.max(x, 0.0).to_u64())
+        if e.ui.clicked {
+            if e.ui.is_double { e.codes[i].pick_word(at) } else {
+                e.codes[i].go(at, held("Left Shift") + held("Right Shift") > 0.0)
+                e.ui.hot = "code"
+            }
+        } else if at != e.codes[i].caret {
+            e.codes[i].go(at, true)
+            e.is_code_lost = true
+        }
+    }
+    if e.ui.is_over(page) { e.codes[i].top -= Window.wheel() * 2.0 }
+
+    // Keep what you're typing in sight.
+    let lines = e.codes[i].starts.len()
+    let line = e.codes[i].line_of(e.codes[i].caret)
+    let column = e.codes[i].column_of(e.codes[i].caret)
+    if e.is_code_lost {
+        e.is_code_lost = false
+        let l = line.to_f32()
+        if l < e.codes[i].top { e.codes[i].top = l }
+        if l + 1.0 > e.codes[i].top + rows.to_f32() { e.codes[i].top = l + 1.0 - rows.to_f32() }
+        if column < e.codes[i].left { e.codes[i].left = column }
+        if column + 1 > e.codes[i].left + columns { e.codes[i].left = column + 1 - columns }
+    }
+    let lowest = if lines > rows { (lines - rows).to_f32() } else { 0.0 }
+    e.codes[i].top = std.f32.clamp(e.codes[i].top, 0.0, lowest)
+
+    // Draw the lines you can see, from a whole one.
+    let first = e.codes[i].top.to_u64()
+    let (from, to) = e.codes[i].selected()
+    let (x, left) = (page.x + GUTTER, e.codes[i].left)
+    for l in first..std.num.min(lines, first + rows) {
+        let y = page.y + (l - first).to_f32() * LINE
+        if e.codes[i].wrong == l + 1 { e.ui.box(rect(page.x, y, page.w, LINE), 0x5A2630) } else if l == line && has_focus { e.ui.box(rect(page.x, y, page.w, LINE), 0x1E2126) }
+        let number = "${l + 1}"
+        e.ui.text(number, x - 14.0 - number.len().to_f32() * 8.0, y + 1.0, if l == line { PALE } else { 0x5B626D })
+        let (start, end) = (e.codes[i].starts[l], e.codes[i].line_end(l))
+        let c: u64 = 0
+        for at in start..end + 1 {
+            if at < end && e.codes[i].is_inside(at) { continue }
+            if c >= left && c < left + columns {
+                let cell = x + (c - left).to_f32() * 8.0
+                if at >= from && at < to { e.ui.box(rect(cell, y, 8.0, LINE), PICKED) }
+                if at < end {
+                    let b = e.codes[i].text[at].to_u32()
+                    // The font only has plain letters, so others show as a square.
+                    if b != 32 && b != 9 { e.ui.letter(if b < 32 || b > 126 { 6 } else { b }, cell, y + 1.0, kind_ink(e.codes[i].kinds[at])) }
+                }
+            }
+            c += 1
+        }
+    }
+    if has_focus && line >= first && line < first + rows && column >= left && column <= left + columns {
+        e.ui.box(rect(x + (column - left).to_f32() * 8.0 - 1.0, page.y + (line - first).to_f32() * LINE, 2.0, LINE), GOLD)
+    }
+    if lines > rows {
+        let tall = page.h * rows.to_f32() / lines.to_f32()
+        e.ui.box(rect(page.x + page.w - 6.0, page.y + (page.h - tall) * e.codes[i].top / lowest, 4.0, tall), BUTTON)
+    }
+}
+
+/// What was copied, in this app or another.
+fn pasted() -> Vec<u8> needs { Window } {
+    let out: Vec<u8> = []
+    for _ in 0..262144 { out.push(0) }
+    let n = Window.paste(mut out)
+    out.truncate(n)
+    bytes(out.into_str_lossy().replace("\r", ""))
+}

@@ -28,7 +28,14 @@ The editor and the game share the same engine, so what you see when you press Pl
 
 ## Where we are
 
-At the beginning. Nothing is built yet.
+We're rebuilding from nothing, and these work:
+
+- A 3D view with the PS1 look, and a camera that flies
+- Nodes inside nodes, lights, and scenes saved as plain text
+- Lua scripts, and a Play button
+- An editor laid out like Godot, with a file manager and a code editor
+
+Still to come before the steps below: Blender models, and moving things by dragging them in the 3D view.
 
 ## The road to 0.01
 
