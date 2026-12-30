@@ -62,9 +62,19 @@ Light 2 Lantern
   color 255.0 170.0 80.0
   power 2.0
   reach 8.0
+  script flicker.lua
+
+Model 2 Stone
+  at 0.0 1.1 0.0
+  turn 0.0 0.0 0.0
+  size 0.6 0.6 0.6
+  color 120.0 200.0 190.0
+  shape cube
+  script float.lua
 
 Camera 1 Camera
   at -3.0 1.7 5.0
   turn 5.0 -25.0 0.0
   size 1.0 1.0 1.0
   color 255.0 255.0 255.0
+  script player.lua

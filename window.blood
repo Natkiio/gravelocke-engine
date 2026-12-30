@@ -24,6 +24,13 @@ extern service Window {
     /// The letters typed since last time, one by one, and then 0.
     fn letter(i: i32) -> u32 = "window_letter"
 
+    /// 1 when play begins, and 0 when it stops.
+    fn play(on: i32) = "window_play"
+    fn edit(app: [u8], path: [u8]) = "window_edit"
+    fn ask_app() = "window_ask_app"
+    fn picked_app(mut out: [u8]) -> u64 = "window_picked_app"
+    fn settings(mut out: [u8]) -> u64 = "window_settings"
+
     fn width() -> i32 = "window_width"
     fn height() -> i32 = "window_height"
     fn density() -> f32 = "window_density"

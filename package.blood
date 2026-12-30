@@ -3,12 +3,12 @@ Package {
     version: "0.0.1"
     entry: "gravelocke.main"
     ffi: Ffi {
-        symbols: ["window_*"]
+        symbols: ["window_*", "script_*"]
         common: Link {
-            c_sources: ["window.c"]
-            c_flags: ["-I/opt/homebrew/include"]
+            c_sources: ["window.c", "script.c"]
+            c_flags: ["-I/opt/homebrew/include", "-I/opt/homebrew/include/luajit-2.1"]
             ld_flags: ["-L/opt/homebrew/lib"]
-            libs: ["SDL3"]
+            libs: ["SDL3", "luajit-5.1"]
         }
     }
 }

@@ -24,7 +24,7 @@ static uint32_t canvas_width, canvas_height;
 
 static uint64_t last_time;
 static float seconds, mouse_x, mouse_y, wheel;
-static bool clicked, looking;
+static bool clicked, looking, playing;
 static char letters[32]; // What was typed.
 static int letter_count;
 static bool pressed[SDL_SCANCODE_COUNT];
@@ -89,7 +89,7 @@ int32_t window_open(int32_t width, int32_t height) {
     window = SDL_CreateWindow("Gravelocke", width, height, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     card = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_MSL, false, NULL);
     if (!window || !card || !SDL_ClaimWindowForGPUDevice(card, window)) return 0;
-    SDL_SetWindowMinimumSize(window, 1000, 600);
+    SDL_SetWindowMinimumSize(window, 1000, 680);
     for (int i = 0; i < 2; i++) {
         lists[i].recipe = make_recipe(i == 1);
         lists[i].corners = SDL_CreateGPUBuffer(card, &(SDL_GPUBufferCreateInfo){.usage = SDL_GPU_BUFFERUSAGE_VERTEX, .size = ROOM});
@@ -126,10 +126,51 @@ int32_t window_read(void) {
             if (event.button.button == SDL_BUTTON_RIGHT || (SDL_GetModState() & SDL_KMOD_ALT)) SDL_SetWindowRelativeMouseMode(window, looking = true);
             else if (event.button.button == SDL_BUTTON_LEFT) clicked = true;
         }
-        if (event.type == SDL_EVENT_MOUSE_BUTTON_UP && looking) SDL_SetWindowRelativeMouseMode(window, looking = false);
+        if (event.type == SDL_EVENT_MOUSE_BUTTON_UP && looking && !playing) SDL_SetWindowRelativeMouseMode(window, looking = false);
         if (event.type == SDL_EVENT_MOUSE_MOTION && looking) mouse_x += event.motion.xrel, mouse_y += event.motion.yrel;
     }
     return 1;
+}
+
+// While you play, the mouse always looks around, without holding a button.
+void window_play(int32_t on) { SDL_SetWindowRelativeMouseMode(window, looking = playing = on != 0); }
+
+// Opens a file in another app.
+void window_edit(const uint8_t *app, size_t app_length, const uint8_t *path, size_t length) {
+    char *with = NULL, *file = NULL;
+    SDL_asprintf(&with, "%.*s", (int)app_length, (const char *)app);
+    SDL_asprintf(&file, "%.*s", (int)length, (const char *)path);
+    SDL_DestroyProcess(SDL_CreateProcess((const char *[]){"/usr/bin/open", "-a", with, file, NULL}, false));
+    SDL_free(with);
+    SDL_free(file);
+}
+
+// Asks the player for any app, with the Mac's own window for picking files.
+static char chosen_app[1024];
+static void got_app(void *unused, const char *const *files, int filter) {
+    (void)unused, (void)filter;
+    if (files && files[0]) SDL_strlcpy(chosen_app, files[0], sizeof chosen_app);
+}
+void window_ask_app(void) {
+    static const SDL_DialogFileFilter apps = {"Apps", "app"};
+    SDL_ShowOpenFileDialog(got_app, NULL, window, &apps, 1, "/Applications", false);
+}
+
+// The app that was picked, once.
+size_t window_picked_app(uint8_t *out, size_t room) {
+    size_t n = SDL_min(SDL_strlen(chosen_app), room);
+    SDL_memcpy(out, chosen_app, n);
+    chosen_app[0] = 0;
+    return n;
+}
+
+// Where this Mac's user keeps settings for Gravelocke.
+size_t window_settings(uint8_t *out, size_t room) {
+    char *path = SDL_GetPrefPath(NULL, "Gravelocke");
+    size_t n = path ? SDL_min(SDL_strlen(path), room) : 0;
+    SDL_memcpy(out, path, n);
+    SDL_free(path);
+    return n;
 }
 
 float window_seconds(void) { return seconds; }
@@ -197,6 +238,8 @@ size_t window_home(uint8_t *out, size_t room) {
     return n;
 }
 
+static int by_name(const void *a, const void *b) { return SDL_strcasecmp(*(char *const *)a, *(char *const *)b); }
+
 // Copies the names of the files in a folder, one on each line, and gives how long that is.
 size_t window_files(const uint8_t *folder, size_t length, uint8_t *out, size_t room) {
     char *path = NULL;
@@ -204,6 +247,7 @@ size_t window_files(const uint8_t *folder, size_t length, uint8_t *out, size_t r
     int count = 0;
     size_t n = 0;
     char **names = SDL_GlobDirectory(path, "*", 0, &count);
+    if (names) SDL_qsort(names, (size_t)count, sizeof *names, by_name);
     for (int i = 0; i < count; i++) {
         size_t size = SDL_strlen(names[i]);
         if (n + size + 1 > room) break;

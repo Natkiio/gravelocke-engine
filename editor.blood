@@ -27,21 +27,31 @@ struct Editor {
     message: str
     /// Asking what to do with unsaved changes.
     is_closing: bool
+    is_playing: bool
+    /// The app that opens scripts, as a full path, and the script that's waiting for you to pick one.
+    app: str
+    waiting: str
+    is_picking_app: bool
+    /// data/engine.lua, which every script needs.
+    engine: str
     is_closed: bool
     scroll: u64
+    /// How many times we've been round the loop.
+    age: u64
     w: f32
     h: f32
 }
 
-fn open_editor(folder: str) -> Editor needs { Window, std.sys.Fs } {
+fn open_editor(folder: str, engine: str) -> Editor needs { Window, std.sys.Fs } {
     let e = Editor {
         ui: new_ui(), camera: Camera { at: v3(3.0, 3.0, 8.0), turn: 18.0, tilt: -14.0 }
         look: Look { fog: v3(0.384, 0.357, 0.416), fog_start: 6.0, fog_end: 34.0, is_ps1: true }
         scene: starter_scene(), mesh: Mesh { corners: [], owners: [] }, picked: 0
         folder: folder.clone(), file: "main.scene", files: files_in(folder), saved: "", now: "", past: [], future: []
         message: "Hold the right mouse button (or Option and drag) to look around, with W A S D to fly."
-        is_closing: false, is_closed: false, scroll: 0, w: 1280.0, h: 720.0
+        is_closing: false, is_playing: false, app: "", waiting: "", is_picking_app: false, engine: engine.clone(), is_closed: false, scroll: 0, age: 0, w: 1280.0, h: 720.0
     }
+    e.app = (std.sys.Fs.read_text(settings_file()) ?? "").trim().clone()
     e.now = e.scene.write()
     e.mesh = e.scene.mesh()
     if e.has_file("main.scene") && !e.open("main.scene") {
@@ -174,34 +184,90 @@ fn Editor.parent(e: Editor, i: u64) -> u64 {
 
 fn Editor.view(e: Editor) -> Box { rect(LEFT, TOP, e.w - LEFT - RIGHT, e.h - TOP - BOTTOM) }
 
+fn Editor.play(mut e: Editor) needs { Lua, Window, std.sys.Fs } {
+    e.notice()
+    if e.scene.start(e.folder, e.engine) is .Some(mistake) {
+        e.message = mistake
+        Lua.close()
+        return
+    }
+    e.is_playing = true
+    e.message = "Playing. Press Escape to stop."
+    Window.play(1)
+}
+
+/// Stops playing, and puts everything back how it was.
+fn Editor.stop(mut e: Editor, why: str) needs { Lua, Window } {
+    if !e.is_playing { return }
+    e.is_playing = false
+    Window.play(0)
+    Lua.close()
+    if (try read_scene(e.now)) is .Ok(scene) { e.scene = move scene }
+    e.mesh = e.scene.mesh()
+    e.message = why.clone()
+}
+
+/// Runs the scripts once, and looks through the first Camera, if there is one.
+fn Editor.play_on(mut e: Editor) needs { Lua, Window } {
+    let numbers = e.scene.numbers()
+    let result = Lua.run(Window.seconds(), mut numbers)
+    if result == 0 {
+        e.stop(lua_words())
+        return
+    }
+    if result == 2 { e.message = lua_words() }
+    e.scene.set_numbers(numbers)
+    e.mesh = e.scene.mesh()
+}
+
+/// Where the picture is seen from.
+fn Editor.eye(e: Editor) -> Camera {
+    if e.is_playing {
+        let places = e.scene.places()
+        for i in 0..places.len() { if e.scene.nodes[i].kind == .Camera { return see_from(places[i]) } }
+    }
+    Camera { at: e.camera.at, turn: e.camera.turn, tilt: e.camera.tilt }
+}
+
+fn see_from(p: Place) -> Camera {
+    let turn = p.turn()
+    Camera { at: p.at, turn: turn.y, tilt: std.f32.clamp(turn.x, -89.0, 89.0) }
+}
+
 /// Once round the loop.
-fn Editor.frame(mut e: Editor, is_open: bool) needs { Window, std.sys.Fs } {
+fn Editor.frame(mut e: Editor, is_open: bool) needs { Lua, Window, std.sys.Fs } {
     e.w = Window.width().to_f32()
     e.h = Window.height().to_f32()
     e.ui.begin()
+    if !is_open || pressed("Escape") { e.stop("Stopped. Everything is back how it was.") }
     if !is_open {
         e.ui.is_done = true
         e.is_closing = true
     }
-    // While it asks about saving, nothing else can be clicked.
+    // Notice files that were added or taken away.
+    e.age += 1
+    if e.age % 60 == 0 { e.files = files_in(e.folder) }
+    if e.is_playing { e.play_on() }
+    // While it plays, or asks about saving, nothing else can be clicked.
     let (x, y) = (e.ui.x, e.ui.y)
-    if e.is_closing { e.ui.x = -1000.0 } else { e.camera.fly(Window.seconds()) }
-    e.outlines()
+    let is_busy = e.is_playing || e.is_closing || e.is_picking_app
+    if is_busy { e.ui.x = -1000.0 } else { e.camera.fly(Window.seconds()) }
+    if !e.is_playing { e.outlines() }
     e.details()
     e.node_list()
     e.file_list()
     e.toolbar()
-    if !e.is_closing {
+    if !is_busy {
         e.pick()
         e.shortcuts()
-    }
-    e.notice()
+        if !e.is_playing { e.notice() }
+    } else if !e.is_playing { e.notice() }
     e.ui.x = x
     e.ui.y = y
-    if e.is_closing { e.ask_to_save() }
+    if e.is_closing { e.ask_to_save() } else if e.is_picking_app && !e.is_playing { e.pick_app() }
 }
 
-fn Editor.shortcuts(mut e: Editor) needs { Window, std.sys.Fs } {
+fn Editor.shortcuts(mut e: Editor) needs { Lua, Window, std.sys.Fs } {
     if held("Left Command") + held("Right Command") > 0.0 {
         if pressed("S") {
             // Whatever you were typing has only just gone in.
@@ -210,6 +276,7 @@ fn Editor.shortcuts(mut e: Editor) needs { Window, std.sys.Fs } {
         }
         if pressed("Z") { e.undo(held("Left Shift") + held("Right Shift") > 0.0) }
         if pressed("D") { e.copy_picked() }
+        if pressed("P") { e.play() }
     } else if e.ui.typing == "" && Window.looking() == 0 {
         if pressed("Backspace") || pressed("Delete") { e.delete_picked() }
         if pressed("P") { e.look.is_ps1 = !e.look.is_ps1 }
@@ -224,7 +291,7 @@ fn Editor.go_to_picked(mut e: Editor) {
     e.camera.at = p.at.sub(e.camera.ahead().times(size * 1.5 + 1.0))
 }
 
-fn Editor.toolbar(mut e: Editor) needs { Window, std.sys.Fs } {
+fn Editor.toolbar(mut e: Editor) needs { Lua, Window, std.sys.Fs } {
     e.ui.box(rect(0.0, 0.0, e.w, TOP), PANEL)
     let mark = if e.now == e.saved { "" } else { " *" }
     e.ui.text(fit("${e.file}$mark", LEFT - 20.0), 12.0, 12.0, PALE)
@@ -235,6 +302,14 @@ fn Editor.toolbar(mut e: Editor) needs { Window, std.sys.Fs } {
     if e.ui.button("Undo", rect(LEFT + 68.0, 7.0, 60.0, 26.0)) { e.undo(false) }
     if e.ui.button("Redo", rect(LEFT + 136.0, 7.0, 60.0, 26.0)) { e.undo(true) }
     if e.ui.button(if e.look.is_ps1 { "PS1 look: on" } else { "PS1 look: off" }, rect(LEFT + 204.0, 7.0, 124.0, 26.0)) { e.look.is_ps1 = !e.look.is_ps1 }
+    let spot = rect(e.w - RIGHT - 110.0, 7.0, 110.0, 26.0)
+    if e.is_playing {
+        e.ui.box(spot, GOLD)
+        e.ui.text("Esc to stop", spot.x + 11.0, spot.y + 5.0, EDGE)
+    } else {
+        if e.ui.button("Play", spot) { e.play() }
+        e.ui.box(rect(spot.x, spot.y + 24.0, spot.w, 2.0), GREEN)
+    }
 }
 
 /// The nodes on the left. Click one to pick it, or drag it onto another to put it inside.
@@ -306,7 +381,7 @@ fn Editor.three(mut e: Editor, label: str, y: f32, v: V3, step: f32) -> V3 {
 }
 
 /// Everything about the picked node, on the right.
-fn Editor.details(mut e: Editor) {
+fn Editor.details(mut e: Editor) needs { Window, std.sys.Fs } {
     e.ui.box(rect(e.w - RIGHT, TOP, RIGHT, e.h - TOP - BOTTOM), PANEL)
     let i = e.picked
     let x = e.w - RIGHT + 12.0
@@ -316,12 +391,11 @@ fn Editor.details(mut e: Editor) {
     if e.ui.words("name", rect(x, TOP + 31.0, wide, 23.0), n.name) is .Some(name) { if !name.is_empty() { n.name = name } }
     n.at = e.three("Position", TOP + 62.0, n.at, 0.05)
     n.turn = e.three("Turn", TOP + 110.0, n.turn, 1.0)
-    let size = e.three("Size", TOP + 158.0, n.size, 0.05)
-    n.size = v3(std.f32.max(size.x, 0.01), std.f32.max(size.y, 0.01), std.f32.max(size.z, 0.01))
+    n.size = e.three("Size", TOP + 158.0, n.size, 0.05)
     let y = TOP + 206.0
     if n.kind == .Model || n.kind == .Light {
-        let c = e.three("Color", y, n.color, 1.0)
-        n.color = v3(std.f32.clamp(c.x, 0.0, 255.0), std.f32.clamp(c.y, 0.0, 255.0), std.f32.clamp(c.z, 0.0, 255.0))
+        n.color = e.three("Color", y, n.color, 1.0)
+        n.tidy()
         let shown = n.color.x.to_u32() * 65536 + n.color.y.to_u32() * 256 + n.color.z.to_u32()
         e.ui.box(rect(x + 48.0, y + 1.0, wide - 48.0, 14.0), shown)
         y += 48.0
@@ -333,28 +407,71 @@ fn Editor.details(mut e: Editor) {
             if e.ui.button(SHAPES[j], spot) { n.shape = SHAPES[j].clone() }
             if n.shape == SHAPES[j] { e.ui.box(rect(spot.x, spot.y + 23.0, spot.w, 2.0), GOLD) }
         }
+        y += 86.0
     }
     if n.kind == .Light {
         e.ui.text("Brightness", x, y, DIM)
         e.ui.text("Reach in metres", x + wide / 2.0 + 3.0, y, DIM)
-        n.power = std.f32.max(e.ui.number("power", rect(x, y + 19.0, wide / 2.0 - 3.0, 23.0), n.power, 0.05, GOLD), 0.0)
-        n.reach = std.f32.max(e.ui.number("reach", rect(x + wide / 2.0 + 3.0, y + 19.0, wide / 2.0 - 3.0, 23.0), n.reach, 0.1, GOLD), 0.1)
+        n.power = e.ui.number("power", rect(x, y + 19.0, wide / 2.0 - 3.0, 23.0), n.power, 0.05, GOLD)
+        n.reach = e.ui.number("reach", rect(x + wide / 2.0 + 3.0, y + 19.0, wide / 2.0 - 3.0, 23.0), n.reach, 0.1, GOLD)
+        y += 48.0
     }
-    if n.kind == .Camera && e.ui.button("Look through it", rect(x, y + 4.0, wide, 26.0)) {
-        let p = e.scene.places()[i]
-        let turn = p.turn()
-        e.camera = Camera { at: p.at, turn: turn.y, tilt: std.f32.clamp(turn.x, -89.0, 89.0) }
+    if n.kind == .Camera {
+        if e.ui.button("Look through it", rect(x, y + 4.0, wide, 26.0)) { e.camera = see_from(e.scene.places()[i]) }
+        y += 38.0
     }
+    n.tidy()
+    e.script_part(mut n, x, y, wide)
     e.scene.nodes[i] = move n
 }
 
+/// Which script is on a node, and the buttons to change that.
+fn Editor.script_part(mut e: Editor, mut n: Node, x: f32, y: f32, wide: f32) needs { Window, std.sys.Fs } {
+    e.ui.text("Script", x, y, DIM)
+    let spot = rect(x, y + 19.0, wide, 25.0)
+    if !n.script.is_empty() {
+        if e.ui.button(fit("Edit ${n.script}", wide - 50.0), rect(x, spot.y, wide - 40.0, 25.0)) { e.edit_script(n.script) }
+        if e.ui.button("x", rect(x + wide - 34.0, spot.y, 34.0, 25.0)) { n.script = "" }
+        return
+    }
+    if e.ui.button("+ New script", spot) {
+        // Named after the node: "Left pillar" gets left_pillar.lua.
+        let name = n.name.replace(" ", "_").replace("/", "_").lower()
+        let file = "$name.lua"
+        let i: u64 = 2
+        while e.has_file(file) {
+            file = "$name$i.lua"
+            i += 1
+        }
+        match (try std.sys.Fs.write_atomic(e.path(file), std.bytes.of_str(NEW_SCRIPT))) {
+            .Ok(_) => {
+                n.script = file.clone()
+                e.files = files_in(e.folder)
+                e.edit_script(file)
+                e.message = "Made $file. Change it, save it, and press Play."
+            }
+            .Err(_) => e.message = "Couldn't make $file"
+        }
+        return
+    }
+    for i in 0..e.files.len() {
+        if !e.files[i].ends_with(".lua") { continue }
+        spot.y += 28.0
+        if spot.y + 25.0 > e.h - BOTTOM { break }
+        let file = e.files[i].clone()
+        if e.ui.button(fit(file, wide - 10.0), spot) { n.script = file }
+    }
+}
+
 /// The project's files, along the bottom, and the latest message.
-fn Editor.file_list(mut e: Editor) needs { std.sys.Fs } {
+fn Editor.file_list(mut e: Editor) needs { Window, std.sys.Fs } {
     let top = e.h - BOTTOM
     e.ui.box(rect(0.0, top, e.w, BOTTOM), PANEL)
     e.ui.box(rect(0.0, top, e.w, 1.0), EDGE)
     e.ui.text("Files", 12.0, top + 9.0, DIM)
-    e.ui.text(fit(e.message, e.w - LEFT - 12.0), LEFT, top + 9.0, GOLD)
+    e.ui.text(fit(e.message, e.w - LEFT - RIGHT - 12.0), LEFT, top + 9.0, GOLD)
+    let label = if e.app.is_empty() { "Choose a code editor" } else { fit("Scripts open in ${app_name(e.app)}", RIGHT - 28.0) }
+    if e.ui.button(label, rect(e.w - RIGHT, top + 5.0, RIGHT - 12.0, 25.0)) { e.is_picking_app = true }
     let wanted: Option<str> = .None
     let (x, y): (f32, f32) = (12.0, top + 34.0)
     if e.ui.button("+ Scene", rect(x, y, 90.0, 26.0)) { wanted = .Some("") }
@@ -369,6 +486,8 @@ fn Editor.file_list(mut e: Editor) needs { std.sys.Fs } {
         if y + 26.0 > e.h { break }
         if name.ends_with(".scene") {
             if e.ui.button(name, rect(x, y, wide, 26.0)) { wanted = .Some(name) }
+        } else if name.ends_with(".lua") {
+            if e.ui.button(name, rect(x, y, wide, 26.0)) { e.edit_script(name) }
         } else { e.ui.text(name, x + 10.0, y + 5.0, DIM) }
         x += wide + 8.0
     }
@@ -470,6 +589,73 @@ fn Editor.pick(mut e: Editor) {
     }
     let (x, y) = ((e.ui.x - v.x) / v.w * 2.0 - 1.0, 1.0 - (e.ui.y - v.y) / v.h * 2.0)
     e.picked = e.mesh.hit(e.camera.at, e.camera.through(x, y, v.w / v.h)) ?? 0
+}
+
+/// Apps that are good for writing code. Only the ones you have are shown.
+const APPS: [str; 11] = [
+    "/Applications/Visual Studio Code.app", "/Applications/Visual Studio.app", "/Applications/Zed.app", "/Applications/Cursor.app", "/Applications/Sublime Text.app",
+    "/Applications/Nova.app", "/Applications/BBEdit.app", "/Applications/CotEditor.app", "/Applications/MacVim.app", "/Applications/Xcode.app", "/System/Applications/TextEdit.app",
+]
+
+/// "/Applications/Zed.app" is "Zed".
+fn app_name(path: str) -> str { (std.path.file_name(path) ?? path.clone()).replace(".app", "") }
+
+fn settings_file() -> str needs { Window } {
+    let out: Vec<u8> = []
+    for _ in 0..4096 { out.push(0) }
+    let n = Window.settings(mut out)
+    out.truncate(n)
+    std.path.join(out.into_str_lossy(), "script_app.txt")
+}
+
+/// Opens a script in your app, or asks which app that is.
+fn Editor.edit_script(mut e: Editor, file: str) needs { Window, std.sys.Fs } {
+    if e.app.is_empty() || !(std.sys.Fs.exists(e.app) ?? false) {
+        e.waiting = file.clone()
+        e.is_picking_app = true
+        return
+    }
+    Window.edit(std.bytes.of_str(e.app), std.bytes.of_str(e.path(file)))
+    e.message = "Opened $file in ${app_name(e.app)}."
+}
+
+fn Editor.pick_app(mut e: Editor) needs { Window, std.sys.Fs } {
+    let found: Vec<str> = []
+    for app in APPS { if std.sys.Fs.exists(app) ?? false { found.push(app.clone()) } }
+    let rows = (found.len() / 2 + found.len() % 2).to_f32()
+    let r = rect(e.w / 2.0 - 230.0, e.h / 2.0 - 80.0 - rows * 18.0, 460.0, 120.0 + rows * 36.0)
+    e.ui.box(rect(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0), GOLD)
+    e.ui.box(r, PANEL)
+    e.ui.text("Which app do you want to write scripts in?", r.x + 20.0, r.y + 20.0, PALE)
+    let picked = ""
+    for i in 0..found.len() {
+        let spot = rect(r.x + 20.0 + (i % 2).to_f32() * 214.0, r.y + 54.0 + (i / 2).to_f32() * 36.0, 206.0, 30.0)
+        if e.ui.button(app_name(found[i]), spot) { picked = found[i].clone() }
+    }
+    let y = r.y + 64.0 + rows * 36.0
+    if e.ui.button("Another app...", rect(r.x + 20.0, y, 206.0, 30.0)) { Window.ask_app() }
+    if e.ui.button("Cancel", rect(r.x + 234.0, y, 206.0, 30.0)) || pressed("Escape") {
+        e.is_picking_app = false
+        e.waiting = ""
+    }
+    // Did the Mac's own window give us one?
+    let out: Vec<u8> = []
+    for _ in 0..1024 { out.push(0) }
+    let n = Window.picked_app(mut out)
+    out.truncate(n)
+    if n > 0 { picked = out.into_str_lossy() }
+    if picked.is_empty() { return }
+    e.app = picked
+    e.is_picking_app = false
+    e.message = match (try std.sys.Fs.write_atomic(settings_file(), std.bytes.of_str(e.app))) {
+        .Ok(_) => "Scripts open in ${app_name(e.app)} from now on."
+        .Err(_) => "Couldn't remember that. Scripts open in ${app_name(e.app)} until you close Gravelocke."
+    }
+    if !e.waiting.is_empty() {
+        let file = e.waiting.clone()
+        e.waiting = ""
+        e.edit_script(file)
+    }
 }
 
 fn Editor.ask_to_save(mut e: Editor) needs { Window, std.sys.Fs } {

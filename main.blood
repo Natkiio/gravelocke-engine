@@ -1,13 +1,14 @@
 namespace gravelocke
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, Window } {
+    provide { std.sys.Host, Window, Lua } {
         if Window.open(1280, 720) == 0 || Window.font() == 0 {
             std.sys.Stdio.eprintln("Could not open the window, or read data/font.png.")
             return 1
         }
         Window.picture(make_bricks(), PICTURE)
-        let e = open_editor(std.path.join(home(), "demo"))
+        let engine = std.sys.Fs.read_text(std.path.join(home(), "data/engine.lua")) ?? ""
+        let e = open_editor(std.path.join(home(), "demo"), engine)
 
         // The game loop.
         while !e.is_closed {
@@ -17,7 +18,7 @@ pub fn main() -> u8 {
             // 3. Draw. A PS1 picture was only 240 pixels high.
             let v = e.view()
             let lines = if e.look.is_ps1 { 240.0 } else { v.h * Window.density() }
-            let numbers = e.camera.numbers(e.look, v.w / v.h, lines)
+            let numbers = e.eye().numbers(e.look, v.w / v.h, lines)
             for n in [v.x, v.y, v.w, v.h] { numbers.push(n) }
             Window.triangles(0, e.mesh.corners)
             Window.triangles(1, e.ui.out)

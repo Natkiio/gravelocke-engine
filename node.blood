@@ -33,12 +33,22 @@ struct Node {
     /// Only for a Light: how bright it is, and how many metres it reaches.
     power: f32
     reach: f32
+    /// The Lua file that runs when you press Play, or nothing.
+    script: str
+}
+
+/// Keeps the numbers to what makes sense.
+fn Node.tidy(mut n: Node) {
+    n.size = v3(std.f32.max(n.size.x, 0.01), std.f32.max(n.size.y, 0.01), std.f32.max(n.size.z, 0.01))
+    n.color = v3(std.f32.clamp(n.color.x, 0.0, 255.0), std.f32.clamp(n.color.y, 0.0, 255.0), std.f32.clamp(n.color.z, 0.0, 255.0))
+    n.power = std.f32.max(n.power, 0.0)
+    n.reach = std.f32.max(n.reach, 0.1)
 }
 
 fn new_node(kind: Kind) -> Node {
     Node {
         kind: kind, name: kind.name(), depth: 1, at: v3(0.0, 0.0, 0.0), turn: v3(0.0, 0.0, 0.0), size: v3(1.0, 1.0, 1.0)
-        color: v3(255.0, 255.0, 255.0), shape: "cube", power: 1.0, reach: 8.0
+        color: v3(255.0, 255.0, 255.0), shape: "cube", power: 1.0, reach: 8.0, script: ""
     }
 }
 
@@ -117,6 +127,7 @@ fn Scene.write(s: Scene) -> str {
         for (word, v) in [("at", n.at), ("turn", n.turn), ("size", n.size), ("color", n.color)] { out.push("  $word ${v.x} ${v.y} ${v.z}\n") }
         if n.kind == .Model { out.push("  shape ${n.shape}\n") }
         if n.kind == .Light { out.push("  power ${n.power}\n  reach ${n.reach}\n") }
+        if !n.script.is_empty() { out.push("  script ${n.script}\n") }
     }
     out
 }
@@ -157,6 +168,13 @@ fn read_scene(text: str) -> Scene fails { BadScene } {
             for shape in SHAPES { if words[1] == shape { is_known = true } }
             if !is_known { fail bad }
             s.nodes[last].shape = words[1].clone()
+            continue
+        }
+        if words[0] == "script" {
+            let file = line["script ".len()..line.len()].clone()
+            // Scripts sit next to the scene.
+            if file.contains("/") { fail bad }
+            s.nodes[last].script = file
             continue
         }
         let numbers: Vec<f32> = []
