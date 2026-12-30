@@ -1,0 +1,14 @@
+Package {
+    name: "gravelocke"
+    version: "0.0.1"
+    entry: "gravelocke.main"
+    ffi: Ffi {
+        symbols: ["window_*"]
+        common: Link {
+            c_sources: ["window.c"]
+            c_flags: ["-I/opt/homebrew/include"]
+            ld_flags: ["-L/opt/homebrew/lib"]
+            libs: ["SDL3"]
+        }
+    }
+}

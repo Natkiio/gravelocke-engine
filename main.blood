@@ -1,0 +1,32 @@
+namespace gravelocke
+
+/// What window.c can do for us.
+extern service Window {
+    fn open(width: i32, height: i32) -> i32 = "window_open"
+    fn read() -> i32 = "window_read"
+    fn fill(red: u8, green: u8, blue: u8) = "window_fill"
+    fn show() = "window_show"
+    fn close() = "window_close"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Window } {
+        if Window.open(1280, 720) == 0 {
+            std.sys.Stdio.eprintln("Could not open a window.")
+            return 1
+        }
+        // The game loop.
+        while true {
+            // 1. Read: did anything happen?
+            if Window.read() == 0 { break }
+
+            // 2. Update: nothing moves yet.
+
+            // 3. Draw: foggy purple-grey.
+            Window.fill(98, 91, 106)
+            Window.show()
+        }
+        Window.close()
+    }
+    0
+}
